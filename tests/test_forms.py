@@ -71,7 +71,7 @@ class Forms(unittest.TestCase):
         folder, end = os.path.dirname(want), os.path.splitext(want)[1]
         if want in files and end in NEXT and files[want] in PLAIN:
             body, name = NEXT[end]
-            deep = os.path.join(folder, name)
+            deep = folder + "/" + name if folder else name
             body = body % (folder + "/" if folder else "") if "%" in body else body
             rep = report({**files, want: body, deep: ""})
             got = [f for s in rep.starts for f in s["files"] if f["path"] == deep]

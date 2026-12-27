@@ -4,6 +4,7 @@ name: Other systems
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -31,4 +32,4 @@ jobs:
         with:
           python-version: "3.14"
       - name: Unit tests
-        run: python -m unittest -v $(ls tests/test_*.py | grep -v regex_time | sed 's#/#.#; s#\.py$##')
+        run: python -m unittest -v $(ls tests/test_*.py | grep -vE "regex_time|only_up" | sed 's#/#.#; s#\.py$##')

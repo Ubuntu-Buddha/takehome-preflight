@@ -15,12 +15,13 @@ import functools
 import html
 import json
 import os
+import posixpath
 import re
 import stat
 import unicodedata
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from .limits import (EVIDENCE, FILE_BYTES, FOLDER_DEPTH, GIT_DEPTH, LINK_BYTES, LINK_WALKS, NESTING, cut,
+from .limits import (EVIDENCE, FILE_BYTES, FOLDER_DEPTH, GIT_DEPTH, JSON_DEPTH, LINK_BYTES, LINK_WALKS, NESTING, cut,
                      over)
 from .reach import COMMAND_ENV, FILE_ENV, FOLDER_ENV, JS, MENTIONED, NPM, OTHER, SH, File, Reach, language
 from .rules import MARKS
@@ -648,6 +649,16 @@ def _json_int(s: str):
     return int(s) if len(s) <= 300 else float("-inf" if s.startswith("-") else "inf")
 
 
+def _too_deep(data) -> bool:
+    """Whether parsed JSON nests past the limit."""
+    level = [data]
+    for _ in range(JSON_DEPTH.value):
+        level = [v for x in level if isinstance(x, (dict, list)) for v in (dict.values(x) if isinstance(x, dict) else x)]
+        if not level:
+            return False
+    return True
+
+
 def _parse_json(text: str, strict: bool, doubts: List[str]):
     """``json.loads``, or None. ``doubts`` gets what other readers may take differently."""
     found: List[str] = []
@@ -665,7 +676,13 @@ def _parse_json(text: str, strict: bool, doubts: List[str]):
     try:
         data = json.loads(text, strict=strict, parse_int=_json_int, object_pairs_hook=table,
                           parse_constant=constant)
-    except (ValueError, RecursionError):
+        deep = _too_deep(data)
+    except ValueError:
+        return None
+    except RecursionError:
+        deep = True
+    if deep:
+        doubts.append(JSON_DEPTH.what % JSON_DEPTH.value)
         return None
     doubts.extend(found)
     return data
@@ -709,7 +726,8 @@ def load_config(rep: "Report", rel: str, text: str) -> Optional[dict]:
     doubts: List[str] = []
     data = read_jsonc(text, doubts)
     if not isinstance(data, dict):
-        doubts = ["it doesn't parse as JSON" if data is None else "it doesn't hold a JSON object"]
+        deep = JSON_DEPTH.what % JSON_DEPTH.value
+        doubts = [deep if deep in doubts else "it doesn't parse as JSON" if data is None else "it doesn't hold a JSON object"]
         data = None
     doubts = list(dict.fromkeys(doubts))
     if doubts:
@@ -1561,8 +1579,8 @@ def scan_git_dir(rep: Report, root: str, full: str, rel: str) -> None:
             base = os.path.normpath(os.path.join(gdir, sub))
             if os.path.islink(base):
                 rep.start("git-elsewhere", grel + "/" + sub, note="-> " + _readlink(base))
-            for kid in _names(rep, base, os.path.normpath(grel + "/" + sub), True):
-                stack.append((os.path.join(base, kid), os.path.normpath("%s/%s/%s" % (grel, sub, kid)), depth + 1))
+            for kid in _names(rep, base, posixpath.normpath(grel + "/" + sub), True):
+                stack.append((os.path.join(base, kid), posixpath.normpath("%s/%s/%s" % (grel, sub, kid)), depth + 1))
 
 
 GITDIR_LINE = re.compile(r"gitdir:[^\S\n]*([^\n]+)", re.I)
@@ -2942,7 +2960,7 @@ class _Walk:
         if git_dir:     # scan_git_dir reads the parts of these that can run something
             rep.unopened += [rel_dir + e.name + "/" for e in entries if e.name in GIT_DIR_ENTRIES]
             entries = [e for e in entries if e.name not in GIT_DIR_ENTRIES]
-        linked = os.path.join(self.root, rel_dir).rstrip("/") != full_dir.rstrip("/")
+        linked = os.path.normpath(os.path.join(self.root, rel_dir)) != os.path.normpath(full_dir)
         if linked and not self.afford(rel_dir, 1000 * len(entries)):
             return []
         rep.entries += len(entries)

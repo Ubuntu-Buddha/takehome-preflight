@@ -36,6 +36,7 @@ HITS = {
     "LINK_BYTES": lambda n: ({"a.txt": "x" * 1_900_000}, {"l%d.txt" % i: "a.txt" for i in range(n // 1_900_000 + 1)}),
     "GIT_DEPTH": lambda n: (included(n + 2), {}),
     "NESTING": lambda n: (hook("echo " + nested(n + 2)), {}),
+    "JSON_DEPTH": lambda n: ({".claude/settings.json": '{"a": %s}' % ("[" * n + "]" * n)}, {}),
     "CODE_LINE": lambda n: ({**hook("node a.js"), "a.js": "x = [" + "0, " * (n // 3 + 1) + "require(process.env.X)];\n"}, {}),
     "CHOICES": lambda n: (hook("".join("A=%d; " % i for i in range(n + 1)) + "node ./$A.js"), {}),
 }
@@ -46,6 +47,7 @@ MISSES = {
     "LINK_BYTES": ({"a.txt": "x"}, {"l.txt": "a.txt"}),
     "GIT_DEPTH": (included(5), {}),
     "NESTING": (hook("echo " + nested(5)), {}),
+    "JSON_DEPTH": ({".claude/settings.json": '{"a": %s}' % ("[" * 150 + "]" * 150)}, {}),
     "CODE_LINE": ({**hook("node a.js"), "a.js": "x = [0, require(process.env.X)];\n"}, {}),
     "CHOICES": (hook("A=1; A=2; node ./$A.js"), {}),
 }
@@ -68,7 +70,7 @@ class EveryLimitReports(unittest.TestCase):
                 self.assertNotIn(limit.what % limit.value, [g["what"] for g in rep.gaps])
 
     def test_a_limit_on_the_way_of_something_that_runs_gives_exit_2(self):
-        for name in ("GIT_DEPTH", "NESTING", "CODE_LINE", "CHOICES", "FILE_BYTES", "FOLDER_DEPTH"):
+        for name in ("GIT_DEPTH", "NESTING", "JSON_DEPTH", "CODE_LINE", "CHOICES", "FILE_BYTES", "FOLDER_DEPTH"):
             with self.subTest(name):
                 self.assertEqual(report(*HITS[name](limits.LIMITS[name].value)).exit_code(), 2)
 
@@ -151,7 +153,7 @@ class NoLimitElsewhere(unittest.TestCase):
             with open(module.__file__, encoding="utf-8") as f:
                 uses = re.findall(r"^.*\b(?:%s)\.value\b.*$" % "|".join(limits.LIMITS), f.read(), re.M)
             for line in uses:
-                self.assertRegex(line, r"EVIDENCE\.value|max_bytes|if depth > NESTING\.value:$", line)
+                self.assertRegex(line, r"EVIDENCE\.value|JSON_DEPTH\.value|max_bytes|if depth > NESTING\.value:$", line)
 
     def test_toml_nested_too_deep_is_listed(self):
         """The TOML reader has no report at hand. It stops, and its caller lists the file."""

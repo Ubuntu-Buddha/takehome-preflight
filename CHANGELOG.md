@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- One table of everything that is known to run by itself, printed in the README.
+- One table of everything that is known to run by itself, printed in docs/what-it-knows.md.
 - One check at the end of following: every file listed as started was read by its language's reader, or it is listed again under
   "read this yourself". Names that can mean several files mean all of them.
 - A check behind the config readers: a setting named in the table that no reader understood is listed too. TOML and

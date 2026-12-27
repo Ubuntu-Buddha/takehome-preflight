@@ -612,7 +612,7 @@ class Growth(unittest.TestCase):
                     report({rel: make(n)})
                     times.append(time.process_time() - t)
                 # 0.3 s of slack for a busy machine; a quadratic step takes far longer than that here.
-                self.assertLess(times[1], times[0] * 3 + 0.3, times)
+                self.assertLess(times[1], times[0] * 3 + 0.3 * SLOW, times)
                 self.assertLess(times[1], 30)      # each of the 37,500 plugins is listed
 
 

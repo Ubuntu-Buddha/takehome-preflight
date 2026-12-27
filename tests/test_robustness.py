@@ -249,6 +249,15 @@ class ScannerErrorsAreReported(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
 
 
+class OrdinaryFolders(unittest.TestCase):
+    def test_nested_folders_are_not_taken_for_links(self):
+        """On Windows every folder below the first once counted as a link, against the limit for links."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(scanner._Walk, "afford", return_value=True) as afford:
+            write(d, "a/b/c.txt", "x\n")
+            scanner.scan_here(d)
+        afford.assert_not_called()
+
+
 class EveryCutIsReported(unittest.TestCase):
     """Cause: binary files returned before the size check, so a binary of a trusted type
     over the limit was searched only partly and the cut wasn't reported, though exit 0

