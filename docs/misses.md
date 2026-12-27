@@ -32,8 +32,13 @@ Secrets being sent out isn't looked for at all, not even in what runs by itself:
 
 ## Following
 
-- `WORKDIR` in a Dockerfile isn't applied. A `cd` to a full path is matched to a repo folder by its last parts only.
+- `WORKDIR` in a Dockerfile isn't applied. A `cd` to a full path is matched to a repo folder by its last parts, and
+  is an item to read as well.
 - Setting `PATH` in an editor task's own options makes its command "can't name", even when the file is in the repo.
+- An editor task that runs `npm install` is listed as that command. What the install starts is listed under "when you run
+  npm install", not under opening the folder.
+- A sample settings file that a setup command copies, and a local settings file that direnv loads only if it is there, are
+  items to read yourself, though most are harmless.
 - A `.sql` file handed to a database program is an item to read yourself, though most hold no commands.
 - Names are followed if they stand in the file, also through variables and simple joins. A name that can mean several
   files means all of them, so a file can be listed that isn't used. Values that are put together in other ways, read

@@ -58,6 +58,6 @@ jobs:
         with:
           python-version: "3.14"
       - name: No line added to a repo lowers its result
-        run: python -m unittest -v tests.test_only_up
+        run: python -W error -m unittest -v tests.test_only_up
       - name: No pattern gets slow on hostile text
-        run: python -m unittest -v tests.test_regex_time
+        run: python -W error -m unittest -v tests.test_regex_time

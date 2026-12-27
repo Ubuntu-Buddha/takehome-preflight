@@ -1,4 +1,4 @@
-"""Cases that two reviews of this tool found wrong, in tests/cases/review.json. "want" is the text that has to stand
+"""Cases that reviews of this tool found wrong, in tests/cases/review.json. "want" is the text that has to stand
 in what is listed as started, "unread" where an item to read yourself has to say so, or "quiet" where nothing is left
 to read. Nothing in these repos is run."""
 import json

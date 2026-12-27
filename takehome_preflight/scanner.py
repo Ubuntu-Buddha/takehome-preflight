@@ -63,6 +63,7 @@ class Report:
         self.files: Dict[str, str] = {}    # path in the repo -> where to read it
         self.folders: Dict[str, List[str]] = {}
         self.unopened: List[str] = []
+        self.broken: set = set()           # package.json and tsconfig files that don't parse
         self.texts: Dict[str, Optional[str]] = {}
         self.max_bytes = FILE_BYTES.value
         self.git_dirs: set = set()
@@ -72,7 +73,7 @@ class Report:
         self.later: List[tuple] = []       # run configurations that count once a startup task exists
         self.inside: List[tuple] = []      # editor settings that count if the program is in the repo
         self.maybe: List[tuple] = []       # files that run if they exist
-        self.notes: List[Tuple[str, str]] = []
+        self.notes: List[str] = []         # notes for AI tools, which can load others
         self.includes: List[tuple] = []    # requirements files that others name
         self.configurations: Dict[str, List[tuple]] = {"defined": [], "wanted": []}
         self.trees: List[dict] = []        # what the readers of the file at hand parsed
@@ -165,6 +166,8 @@ class Report:
     def package(self, path: str) -> Tuple[dict, Dict[str, int]]:
         text = self.text(path) or ""
         data = load_jsonc(text)
+        if data is None:
+            self.broken.add(path)
         return (data if isinstance(data, dict) else {}), _key_lines(text)
 
     # -- the outcome ----------------------------------------------------------
@@ -1193,7 +1196,8 @@ def read_idea(rep: Report, rel: str, text: str) -> None:
     for (name, start), end in zip(parts, [at for _, at in parts[1:]] + [len(text)]):
         part, startup = text[start:end], "startup" in name.lower()
         line = line_of(text, start)
-        names = [IDEA_NAME.search(m.group(1)) for m in IDEA_NAMED.finditer(part)]
+        named = list(IDEA_NAMED.finditer(part))
+        names = [IDEA_NAME.search(m.group(1)) for m in named]
         rep.configurations["wanted" if startup else "defined"] += [
             (html.unescape(m.group(1)), rel, line) for m in names if m]
         if startup:
@@ -1202,10 +1206,15 @@ def read_idea(rep: Report, rel: str, text: str) -> None:
             rep.later.append((rel, line, ""))
             for m in IDEA_SCRIPT.finditer(part):
                 rep.later.append((rel, line_of(text, start + m.start()), html.unescape(m.group(2))))
-            for m in IDEA_NPM.finditer(part):
-                for folder in dict.fromkeys(html.unescape(x) for x in IDEA_PACKAGE.findall(part)) or [""]:
-                    folder = folder.replace("$PROJECT_DIR$", "").strip("/")
-                    rep.later.append((rel, line_of(text, start + m.start()), _npm_script(html.unescape(m.group(1)), folder)))
+            cuts = [0] + [m.start() for m in named] + [len(part)]
+            for a, b in zip(cuts, cuts[1:]):            # each configuration has its own package.json
+                folders = list(dict.fromkeys(html.unescape(x).replace("$PROJECT_DIR$", "").strip("/")
+                                             for x in IDEA_PACKAGE.findall(part, a, b)))
+                if len(folders) > 1:
+                    rep.gap(rel, line_of(text, start + a), "a run configuration names more than one package.json",
+                            "The first is taken here. Look in the IDE which one it uses.")
+                for m in IDEA_NPM.finditer(part, a, b):
+                    rep.later.append((rel, line_of(text, start + m.start()), _npm_script(html.unescape(m.group(1)), (folders or [""])[0])))
 
 
 def late_starts(rep: Report) -> None:
@@ -1219,15 +1228,19 @@ def late_starts(rep: Report) -> None:
             if name not in known:
                 rep.gap(rel, line, "a startup task names the run configuration %s, which isn't in this repo" % _short(name),
                         "It may be kept elsewhere, or the IDE makes it. Look in the IDE what it starts.")
-    seen = {rel for rel, _ in rep.notes}
+    seen = set(rep.notes)
     while rep.notes:                # "@docs/rules.md" in notes loads that file as well
-        rel, text = rep.notes.pop()
+        rel = rep.notes.pop()
+        text = rep.text(rel) or ""
         for m in NOTES_IMPORT.finditer(text):
             path, line = beside(rel, m.group(1).rstrip(".,;:")), line_of(text, m.start(1))
             if path in rep.files and path not in seen:
                 seen.add(path)
                 rep.start("ai-notes", rel, line, given=one_file(path, "names", "loaded", rel, line))
-                rep.notes.append((path, rep.text(path) or ""))
+                rep.notes.append(path)
+            elif path not in seen and path.startswith(tuple(rep.unopened)):
+                seen.add(path)
+                rep.gap(rel, line, "it loads %s, in a folder this tool did not open" % _short(path), "An AI tool reads it as instructions.")
     for key, rel, line, path, lang in rep.maybe:
         if path in rep.files:
             rep.start(key, rel, line, given=one_file(path, lang, "runs", rel, line))
@@ -1629,7 +1642,7 @@ def read_husky(rep: Report, rel: str, text: str) -> None:
 @reader("notes")
 def read_notes(rep: Report, rel: str, text: str) -> None:
     rep.start("ai-notes", rel, given=one_file(rel, "names"))
-    rep.notes.append((rel, text))
+    rep.notes.append(rel)
 
 
 NOTES_IMPORT = re.compile(r"(?<![\w@.])@([\w.~/-]+)")

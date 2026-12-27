@@ -98,7 +98,7 @@ All options, and how to read a report: [docs/usage.md](docs/usage.md).
 - **Builds and tests:** Cargo, Gradle, Maven wrappers and pytest
 - **Git:** hooks, and settings that start programs
 
-It follows each one into the files it starts. When it can't follow something, it tells you to read it yourself.
+It follows each one into the files it starts. When it notices that it can't follow something, it tells you to read it yourself.
 The [full list](docs/what-it-knows.md) has every file and setting it knows.
 
 ## What it can't tell you

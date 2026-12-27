@@ -255,6 +255,17 @@ class LinearTime(unittest.TestCase):
         deps = {"dep%d" % i: "^1.0.%d" % i for i in range(20_000)}
         self.check({"package.json": json.dumps({"dependencies": deps}, indent=2)})
 
+    def test_unclosed_imports(self):
+        self.check({"setup.py": "from a import (\n" + "#xx\n" * 40_000})
+        self.check({"setup.py": "# ;import (\n" * 40_000})
+        self.check({"setup.py": "import (" * 40_000})
+
+    def test_many_run_configurations(self):
+        head = '<component name="RunManager"><configuration name="a">'
+        self.check({".idea/workspace.xml": head + '<script value="a"/>' * 40_000})
+        self.check({".idea/workspace.xml": head + "".join(
+            '<package-json value="p%d/package.json"/><script value="a%d"/>' % (i, i) for i in range(10_000))})
+
     def test_big_lockfile(self):
         pkgs = {"node_modules/p%d" % i: {"resolved": "https://registry.npmjs.org/p/-/p-%d.tgz" % i}
                 for i in range(12_000)}

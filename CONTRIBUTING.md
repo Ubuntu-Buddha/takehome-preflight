@@ -28,7 +28,7 @@ The time limits are for an idle machine. On a slow or busy one, set `TEST_TIME_F
   `tests/test_table.py`. Print the table again with `--list-triggers` for `docs/what-it-knows.md`.
 - **A new limit goes in `takehome_preflight/limits.py`**, with a case in
   `tests/test_limits.py`. A test fails if a limit is anywhere else.
-- **Nothing may lower an item**: no exemptions for hosts, file names or
+- **Nothing may lower an item**: no new exemptions for hosts, file names or
   "ordinary" commands. `tests/test_only_up.py` checks this.
 - **Behavior changes come with a test.**
 
