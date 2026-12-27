@@ -1,4 +1,4 @@
-# macOS and Windows are not supported yet. This shows what fails there; the README says what is proven.
+# The same tests on macOS and Windows, without the two slow ones that ci.yml runs on Linux.
 name: Other systems
 
 on:

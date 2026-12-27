@@ -64,5 +64,6 @@ Secrets being sent out isn't looked for at all, not even in what runs by itself:
 
 ## Not tried
 
-macOS and Windows; real package managers, editors, git hosts and AI tools. When something runs is taken from
+Real package managers, editors, git hosts and AI tools. The tests run on Linux, macOS and Windows with made-up
+repos. When something runs is taken from
 documentation, and can differ between versions.

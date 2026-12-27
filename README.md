@@ -109,7 +109,7 @@ The [full list](docs/what-it-knows.md) has every file and setting it knows.
   fake job tests do hide it there.
 - **It doesn't look inside the packages** an install downloads.
 - **It only knows what's on its list.** Known gaps are in [docs/misses.md](docs/misses.md).
-- **It's new.** It has been tested on Linux with made-up repos, not yet on macOS or Windows, or against the real
+- **It's new.** Its tests run on Linux, macOS and Windows, but with made-up repos. It hasn't been tried against the real
   editors, AI tools and package managers.
 
 So still open code you don't trust in a throwaway virtual machine, with no passwords, keys or wallets on it. Already
