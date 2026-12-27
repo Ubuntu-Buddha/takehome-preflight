@@ -33,4 +33,5 @@ All notable changes to this project are documented here. The format follows
 - Tracking secrets through code, and the verdicts on sending them out (TP115 and TP306 are gone; TP116 is a plain pattern).
 - Exemptions for well-known addresses, generated files and "routine" commands. Only the commands of Git LFS's own
   filter, and the line old husky versions put in each hook, are recognised, and only word for word. A file such as
-  LICENSE or VERSION counts as text where code does nothing with it but open it.
+  LICENSE or VERSION counts as text where Python or JavaScript only opens it in one of
+  the usual ways.

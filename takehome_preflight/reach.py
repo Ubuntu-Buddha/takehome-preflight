@@ -11,7 +11,7 @@ import fnmatch
 import itertools
 import posixpath
 import re
-from collections import deque
+from collections import Counter, deque
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from .limits import CHOICES, CODE_LINE, NESTING, over
@@ -79,7 +79,10 @@ LOAD_FLAGS = {"-r", "--require", "--import", "--loader", "--experimental-loader"
 CODE_FLAGS = {"-e", "-p", "-pe", "-ne", "-le", "-lne", "--eval", "--print", "-c", "-Command", "-command", "-EncodedCommand",
               "-enc", "-ec", "-E"}
 RUNS_FOLDER = {"run-parts", "bats"}    # programs that start what is in a folder
-SCRIPTED = {"awk", "gawk", "mawk", "nawk", "sed", "gsed"}   # they run the file after -f, which can start programs
+SCRIPTED = {"awk", "gawk", "mawk", "nawk", "sed", "gsed"}
+FROM_FILE = SCRIPTED | {"make", "gmake", "just", "rake", "ninja", "ant"}     # they run the file after -f, whatever its name
+_FILE_FLAG = re.compile(r"-\w*?f(.*)|--(?:file|makefile|justfile|rakefile|buildfile|exec)(?:=(.*))?", re.S)
+_AWK_FLAG = re.compile(r"-[Eil](.*)", re.S)
 TOOL_FILES = {
     "make": ("Makefile", "makefile", "GNUmakefile"), "gmake": ("Makefile", "GNUmakefile"), "just": ("justfile",),
     "rake": ("Rakefile",), "docker": ("Dockerfile", "Containerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yaml",
@@ -111,7 +114,13 @@ TOOL_CONFIG = re.compile(r"(?:^|/)(?:[tj]sconfig[^/]*\.json|[^/]*\.config\.\w+|\
                          r"nodemon\.json|composer\.json|pom\.xml|[^/]*compose[^/]*\.ya?ml|\.mocharc[^/]*|babel\.config[^/]*)$", re.I)
 # Well-known names without an ending. Code that only opens one of these reads text.
 PLAIN_NAME = re.compile(r"(?<!\w)(?:licen[cs]e|copying|notice|version|authors|readme|changelog)(?!\w)", re.I)
-_OPENED = re.compile(r"(?<![\w.])(?:open|readFile|readFileSync|Path)\s*\(\s*[\"']([^\"'\n]+)[\"']")
+_OPENED = re.compile(
+    r"""(?<![\w.])(?:(?:io|codecs|fs|fsp|require\(\s*["'](?:node:)?fs["']\s*\))\s*\.\s*)?(?:open|readFile|readFileSync)\s*\(\s*"""
+    r"""(?:(?:os\.path|path)\.(?:join|resolve)\s*\(\s*)?(?:(?:\w+|(?:os\.)?path\.dirname\s*\(\s*(?:(?:os\.)?path\.\w+\s*\(\s*)?__file__[\s)]*)"""
+    r"""\s*,\s*)*["']([^"'\n]+)["']|"""
+    r"""(?<![\w.])\(?(?:pathlib\.)?Path\s*\(\s*(?:__file__\s*\)(?:\.resolve\(\))?(?:\.parent)+\s*/\s*)?["']([^"'\n]+)["']\s*\)*"""
+    r"""\s*\.\s*(?:read_text|read_bytes|open)\b""")
+_RUNS_TEXT = re.compile(r"(?<![\w.])(?:exec|eval|compile|Function)\s*\(|\bvm\b|\brunIn\w+|\b_compile\b")
 TSCONFIG = re.compile(r"[tj]sconfig[^/]*\.json", re.I)
 COMPOSE = re.compile(r"(?:docker-|podman-)?compose[\w.-]*\.ya?ml", re.I)
 PROGRAM_EXT = {"", ".so", ".node", ".exe", ".dll", ".dylib", ".wasm", ".pyd", ".pyc", ".jar", ".class", ".bin", ".sh", ".js",
@@ -175,6 +184,7 @@ class Reading:
         self.cwd, self.here = tuple(cwd), ""
         self.keep = set()                # folders that what it starts can work in too
         self.read = False                # whether a reader for its language went through the text
+        self.js = False                  # whether it was read as JavaScript or TypeScript
         self.files: List[File] = []
         self.programs: List[str] = []
         self.steps: List[tuple] = []     # (text, lang, path, line, cwd, name): commands to follow next
@@ -531,7 +541,8 @@ _JS_THEN = re.compile(r"(?<![\w$.])import\s*\(\s*([\"'`])(?:node:)?(%s)\1\s*\)\s
 _JS_BIND_BRACE = re.compile(r"\{([^{}]*)\}")
 _PY_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+)?import[ \t]+(\([^()]*\)|(?:\\\r?\n|[^\n#;])+)", re.M)
 _PY_INLINE_IMPORT = re.compile(r"[;:][ \t]*(?:from[ \t]+([\w.]+)[ \t]+)?import[ \t]+(\([^()]*\)|(?:\\\r?\n|[^\n#;])+)")
-_PY_REMARK = re.compile(r"#[^\n]*")
+_PY_REMARK = re.compile(r"""\"{3}(?:[^\\"]|\\[\s\S]|"(?!""))*(?:\"{3}|\\?\Z)|'{3}(?:[^\\']|\\[\s\S]|'(?!''))*(?:'{3}|\\?\Z)|"""
+                        r""""(?:[^"\\\n]|\\[\s\S])*"?|'(?:[^'\\\n]|\\[\s\S])*'?|(#[^\n]*)""")      # strings, to pass over them
 _PY_COMMENT = re.compile(r"#[^\n]*|\\")
 _JS_FROM = re.compile(r"(?<![\w$.])(?:from|import)\s*([\"'])([^\"'\n]+)\1")
 _CREATED = re.compile(r"(?<![\w$])([\w$]+)\s*=\s*(?:[\w$]+\.)?createRequire\s*\(")
@@ -777,9 +788,12 @@ class Code:
                         if a:
                             found.append((a.group(2) or a.group(1), mod, a.group(1)))
         else:
-            bare = _PY_REMARK.sub(lambda x: " " * len(x.group()), t)      # a remark can hold brackets; a string can hold a "#"
+            bare = _PY_REMARK.sub(lambda x: " " * len(x.group()) if x.group(1) else x.group(), t)      # a remark can hold brackets; a string can hold a "#"
             both = {(m.start(), m.group()): m for s in dict.fromkeys((t, bare)) for rx in (_PY_IMPORT, _PY_INLINE_IMPORT) for m in rx.finditer(s)}
+            whole = {m.start() for m in both.values() if m.group(2)[0] != "(" or ")" in m.group(2)}
             for m in both.values():
+                if m.start() not in whole:
+                    self.gap(m.start(), "it imports something in a way this tool doesn't follow")
                 self.declared.update(x.start() for x in _IDENT.finditer(t, m.start(), m.end()))
                 mod = m.group(1)
                 for part in _PY_COMMENT.sub(" ", m.group(2)).strip("() \t\r\n").split(","):
@@ -956,12 +970,13 @@ def language(path: str, text: str, default: str = "sh") -> str:
 HUSKY_LINE = re.compile(r'''\. "\$\(dirname (?:-- )?"\$0"\)/_/husky\.sh"\s*''')
 
 
-def _only_opened(text: str, name: str) -> bool:
-    """Whether code uses ``name``, a well-known text file, for nothing but opening it."""
-    if not PLAIN_NAME.fullmatch(name):
-        return False
-    opened = [m.group(1) for m in _OPENED.finditer(text)]
-    return sum(posixpath.basename(o) == name for o in opened) == sum(m.group() == name for m in PLAIN_NAME.finditer(text))
+def _only_opened(text: str) -> set:
+    """The well-known text files that code uses for nothing but opening them."""
+    if not PLAIN_NAME.search(text) or _RUNS_TEXT.search(text):
+        return set()
+    opened = Counter(posixpath.basename(m.group(1) or m.group(2)) for m in _OPENED.finditer(text))
+    named = Counter(m.group() for m in PLAIN_NAME.finditer(text))
+    return {n for n in named if opened[n] == named[n]}
 
 
 class Reach:
@@ -1084,7 +1099,7 @@ class Reach:
     def follow(self, start, report) -> None:
         """Fill in ``start.files``, ``start.programs`` and ``start.steps``."""
         queue = deque()
-        seen, listed, read, unread = set(), set(), set(), set()
+        seen, listed, read, started, unread, js = set(), set(), set(), set(), set(), False
 
         def take(reading: Reading) -> None:
             for (path, line, what), why in reading.gaps.items():
@@ -1120,15 +1135,18 @@ class Reach:
             key = tuple(rest)
             if key not in self.cache:
                 self.cache[key] = self.read_file(*rest) if kind == "file" else self.read_text(*rest)
+            js = js or self.cache[key].js
             if kind == "file":              # one file can be read as text here and started there
                 (read if self.cache[key].read else unread).add(rest[0])
+                if self.cache[key].read and rest[1] not in ("named", "data"):
+                    started.add(rest[0])
             take(self.cache[key])
         # The one place that decides whether following is complete: what is listed was read, or is listed again.
         for f in start.files:
-            if (f.path not in read or f.path in unread) and f.how != MENTIONED:
+            if (f.path not in read or f.path in unread - started) and f.how != MENTIONED:
                 report.gap(f.path, 0, "it is started or named by what starts, and this tool did not read it",
                            "What it starts in turn isn't listed.")
-        if self.broken and any(language(p, "", "") == "js" for p in read):
+        if self.broken and js:
             for p in self.broken:
                 report.gap(p, 0, "it can give imports another meaning, and this tool couldn't read it",
                            "An import that looks like a package can be a file of this repo.")
@@ -1166,6 +1184,7 @@ class Reach:
         elif lang == "docker":
             self.docker(text, path, bases, out)
         elif lang in ("js", "py"):
+            out.js = lang == "js"
             self.code(text, lang, path, line, bases, out)
         elif lang == "other":
             out.gap(path, 0 if whole else line, "it is started, and this tool doesn't follow its language",
@@ -1173,9 +1192,10 @@ class Reach:
         elif lang not in ("data", "names", ""):
             return out
         out.read = True
+        opened = _only_opened(text) if lang in ("js", "py") else ()
         for name, at in self.names(text, bases, lang) if lang else ():
             if name != path:
-                as_text = lang in ("js", "py") and _only_opened(text, posixpath.basename(name))
+                as_text = posixpath.basename(name) in opened
                 out.files.append(File(name, path, at + line - 1, *((MENTIONED, "") if lang == "names" else ("names", "data" if as_text else "named")),
                                       out.at(bases)))
         return out
@@ -1297,11 +1317,15 @@ class Reach:
                 self.add_base("" if there == "." else there, path, line, bases, out)
         else:                       # /workspaces/app/client can be client/ in this repo
             parts = [p for p in target.split("/")[1:] if p]
+            known = len(out.keep)
             for folder in ("/".join(parts[n:]) for n in range(max(0, len(parts) - 20), len(parts))):
                 if folder in self.repo.folders:
                     self.add_base(folder, path, line, bases, out)
                     out.gap(path, line, "it works in a folder given by its full path, which may be %s/ here or another one" % folder,
                             "If it isn't that folder, other files run than the ones listed.")
+            if len(out.keep) == known:
+                out.gap(path, line, "it works in a folder outside this repo",
+                        "Files it starts there can be others than the ones listed.")
 
     @staticmethod
     def add_base(folder: str, path: str, line: int, bases: List[str], out: Reading) -> None:
@@ -1435,10 +1459,12 @@ class Reach:
         hits = {f: "%s reads it" % name for w in wanted for f in self.resolve(w, where)}
         if name in TOOL_FILES:
             hits.update((f, "%s reads it" % name) for p in parts for f in self.resolve(p, bases))
-        if name in SCRIPTED:
-            programs = [b for a, b in zip(args, args[1:]) if a in ("-f", "--file")] + [
-                a[2:] if a[:2] == "-f" else a.partition("=")[2] for a in args if a.startswith(("-f", "--file="))]
-            hits.update((f, "%s runs it" % name) for p in programs for f in self.resolve(p, bases))
+        if name in FROM_FILE:
+            for a, after in zip(args, list(args[1:]) + [""]):
+                m = _FILE_FLAG.fullmatch(a) or name.endswith("awk") and _AWK_FLAG.fullmatch(a)
+                for f in self.resolve(m.group(m.lastindex or 1) or after, where) if m else ():
+                    hits.pop(f, None)
+                    out.files.append(File(f, path, line, "%s runs it" % name, "other", out.at(bases)))
         for base in dict.fromkeys(where):
             for f in self.repo.folders.get(base or ".", ()):
                 full = posixpath.join(base, f) if base not in ("", ".") else f

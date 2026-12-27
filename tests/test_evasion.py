@@ -259,6 +259,16 @@ class LinearTime(unittest.TestCase):
         self.check({"setup.py": "from a import (\n" + "#xx\n" * 40_000})
         self.check({"setup.py": "# ;import (\n" * 40_000})
         self.check({"setup.py": "import (" * 40_000})
+        self.check({"setup.py": "'\"\"\"\\" * 40_000 + "\nfrom a import (  # (a)\n"})
+
+    def test_many_text_files(self):
+        files = {"d%d/VERSION" % i: "1" for i in range(1_000)}
+        self.check(dict(files, **{"setup.py": "".join("open('%s')\n" % f for f in files) + "# " + "x " * 250_000}))
+
+    def test_comments_that_never_end(self):
+        for mark in ("<!--", "<![CDATA[", "<?"):
+            self.check({".idea/workspace.xml": '<component name="RunManager">' + mark * 40_000})
+        self.check({".idea/workspace.xml": '<component name="RunManager">' + "<!---->" * 40_000})
 
     def test_many_run_configurations(self):
         head = '<component name="RunManager"><configuration name="a">'

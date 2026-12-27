@@ -75,7 +75,7 @@ class Report:
         self.maybe: List[tuple] = []       # files that run if they exist
         self.notes: List[str] = []         # notes for AI tools, which can load others
         self.includes: List[tuple] = []    # requirements files that others name
-        self.configurations: Dict[str, List[tuple]] = {"defined": [], "wanted": []}
+        self.configurations: Dict[str, List[tuple]] = {"defined": [], "wanted": [], "unclear": []}
         self.trees: List[dict] = []        # what the readers of the file at hand parsed
         self.heard: set = set()            # (file, line) of each setting that a reader dealt with
 
@@ -1188,10 +1188,30 @@ IDEA_PACKAGE = re.compile(r"<package-json\s+value\s*=\s*[\"']([^\"']*)/package\.
 IDEA_NPM = re.compile(r"<script\s+value\s*=\s*\"([^\"]*)\"")
 
 
+XML_PASSED = (("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"))
+NOT_LINE_END = re.compile(r"[^\n]")
+XML_OPENS = re.compile(r"<!--|<!\[CDATA\[|<\?")
+
+
+def xml_tags(text: str) -> str:
+    """The text with nothing in it that only looks like a tag: comments and the like are blanked, line by line."""
+    out, at = [], 0
+    while True:
+        m = XML_OPENS.search(text, at)
+        end = text.find(dict(XML_PASSED)[m.group()], m.end()) if m else -1
+        if end < 0:                     # one that never ends isn't XML: read as it stands
+            return "".join(out) + text[at:]
+        out += [text[at:m.start()], NOT_LINE_END.sub(" ", text[m.start():end])]
+        at = end
+
+
 @reader("idea")
 def read_idea(rep: Report, rel: str, text: str) -> None:
     """Startup tasks, and the run configurations they can name. Each configuration counts once there is a startup
     task, with everything in the repo that it names, whatever the attribute is called."""
+    text = xml_tags(text)
+    if "<!DOCTYPE" in text:
+        rep.gap(rel, 1, "it defines its own XML names, and this tool doesn't read those", "An IDE can see other settings in it than the ones listed.")
     parts = [(m.group(1), m.start()) for m in IDEA_COMPONENT.finditer(text)] or [("", 0)]
     for (name, start), end in zip(parts, [at for _, at in parts[1:]] + [len(text)]):
         part, startup = text[start:end], "startup" in name.lower()
@@ -1211,8 +1231,7 @@ def read_idea(rep: Report, rel: str, text: str) -> None:
                 folders = list(dict.fromkeys(html.unescape(x).replace("$PROJECT_DIR$", "").strip("/")
                                              for x in IDEA_PACKAGE.findall(part, a, b)))
                 if len(folders) > 1:
-                    rep.gap(rel, line_of(text, start + a), "a run configuration names more than one package.json",
-                            "The first is taken here. Look in the IDE which one it uses.")
+                    rep.configurations["unclear"].append(("", rel, line_of(text, start + a)))
                 for m in IDEA_NPM.finditer(part, a, b):
                     rep.later.append((rel, line_of(text, start + m.start()), _npm_script(html.unescape(m.group(1)), (folders or [""])[0])))
 
@@ -1223,12 +1242,15 @@ def late_starts(rep: Report) -> None:
     if any(s.key == "jetbrains" for s in rep.open):
         for rel, line, command in rep.later:
             rep.start("jetbrains", rel, line, command, given=() if command else one_file(rel, "data"))
+        for _, rel, line in rep.configurations["unclear"]:
+            rep.gap(rel, line, "a run configuration names more than one package.json",
+                    "The first is taken here. Look in the IDE which one it uses.")
         known = {name for name, _, _ in rep.configurations["defined"]}
         for name, rel, line in rep.configurations["wanted"]:
             if name not in known:
                 rep.gap(rel, line, "a startup task names the run configuration %s, which isn't in this repo" % _short(name),
                         "It may be kept elsewhere, or the IDE makes it. Look in the IDE what it starts.")
-    seen = set(rep.notes)
+    seen, unopened = set(rep.notes), tuple(rep.unopened)
     while rep.notes:                # "@docs/rules.md" in notes loads that file as well
         rel = rep.notes.pop()
         text = rep.text(rel) or ""
@@ -1238,7 +1260,7 @@ def late_starts(rep: Report) -> None:
                 seen.add(path)
                 rep.start("ai-notes", rel, line, given=one_file(path, "names", "loaded", rel, line))
                 rep.notes.append(path)
-            elif path not in seen and path.startswith(tuple(rep.unopened)):
+            elif path not in seen and (path + "/").startswith(unopened):
                 seen.add(path)
                 rep.gap(rel, line, "it loads %s, in a folder this tool did not open" % _short(path), "An AI tool reads it as instructions.")
     for key, rel, line, path, lang in rep.maybe:
@@ -1256,7 +1278,7 @@ def late_starts(rep: Report) -> None:
     for rel, line, value, shown_value, tool in rep.inside:
         paths = [in_project(rel, WORKSPACE.sub("", v.replace("\\", "/"))) for v in _listed(value)]
         here = [p for p in paths if p.lower() in known and (tool or language(p, "", "data") != "data")
-                or tool and p.startswith(tuple(rep.unopened))]
+                or tool and (p + "/").startswith(unopened)]
         words = WORKSPACE.sub("./", value).split() if isinstance(value, str) else [WORKSPACE.sub("./", v) for v in value]
         whole = " ".join(words) if isinstance(value, str) else command_of(words)
         if tool and len(words) > 1 and (here or words[0] in RUNNERS or any(

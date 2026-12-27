@@ -19,8 +19,8 @@ class Review(unittest.TestCase):
                 started = json.dumps([[s["files"], s["command"], s["then"]] for s in rep.starts]).replace("[.]", ".")
                 if case["want"] == "quiet":
                     self.assertEqual(rep.gaps, [])
-                elif case["want"] == "unread":
-                    self.assertTrue(rep.gaps)
+                elif case["want"].startswith("unread"):       # "unread:name" where the item has to be about that file
+                    self.assertTrue([g for g in rep.gaps if case["want"][7:] in str(g)])
                 else:
                     self.assertIn(case["want"], started)
 
