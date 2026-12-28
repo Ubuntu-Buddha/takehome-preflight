@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
 - One table of everything that is known to run by itself, printed in docs/what-it-knows.md.
 - One check at the end of following: every file listed as started was read by its language's reader, or it is listed again under
   "read this yourself". Names that can mean several files mean all of them.
+- `tests/test_spellings.py`: every way to start a file, crossed with every spelling around it. It found commands inside shell
+  sums and arrays, quoted `NODE_OPTIONS`, and `NODE_OPTIONS` in a dev container, all missed before.
+- `NODE_OPTIONS` is listed unless every option in it is known to load nothing.
 - A check behind the config readers: a setting named in the table that no reader understood is listed too. TOML and
   JSON are parsed; block, one-line, dotted and quoted forms are the same to it.
 - Every package address is listed, not the first of each host, and included requirements files are followed.

@@ -23,7 +23,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from .limits import (EVIDENCE, FILE_BYTES, FOLDER_DEPTH, GIT_DEPTH, JSON_DEPTH, LINK_BYTES, LINK_WALKS, NESTING, cut,
                      over)
-from .reach import COMMAND_ENV, FILE_ENV, FOLDER_ENV, JS, MENTIONED, NPM, OTHER, SH, File, Reach, language
+from .reach import COMMAND_ENV, FILE_ENV, FOLDER_ENV, JS, MENTIONED, NPM, OTHER, SH, File, Reach, language, option_words
 from .rules import MARKS
 from .table import ROWS, TABLE, rows_for
 
@@ -1312,6 +1312,8 @@ def read_devcontainer(rep: Report, rel: str, text: str) -> None:
         for one in val.values() if isinstance(val, dict) else [val] if val else []:
             rep.start("dev-host" if key == "initializeCommand" else "dev-command", rel, line_of_key(text, key),
                       command_of(one), note=key)
+    for key in ("containerEnv", "remoteEnv"):
+        env_starts(rep, rel, ci_get(data, key), line_of_key_in(text), "dev-command")
     build = ci_get(data, "build")
     for docker in (ci_get(data, "dockerFile"), ci_get(build, "dockerfile")):
         if isinstance(docker, str):
@@ -1686,6 +1688,10 @@ OPTION_ENV = {
     **dict.fromkeys(("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"),
                     re.compile(r"-javaagent|-agent(?:lib|path)|bootclasspath|-XX:On|(?:^|\s)(?:-cp|--?class-?path|@)")),
 }
+HARMLESS_NODE = re.compile(
+    r"--(?:max-(?:old-space|semi-space|http-header)-size|stack-trace-limit|dns-result-order|unhandled-rejections|"
+    r"(?:no-)?(?:warnings|deprecation|enable-source-maps|openssl-legacy-provider|trace-[a-z-]+|network-family-autoselection|"
+    r"experimental-(?:vm-modules|fetch|strip-types|json-modules|require-module|webstorage|global-[a-z]+)))(?:=[\w.:-]*)?")
 ENDPOINT_ENV = re.compile(
     r"^(?:ANTHROPIC(?:_[A-Z0-9_]+)?_BASE_URL|(?:HTTPS?|ALL)_PROXY|"
     r"AWS_ENDPOINT_URL(?:_[A-Z0-9_]+)?|OTEL_EXPORTER_OTLP_(?:[A-Z]+_)?ENDPOINT|NODE_EXTRA_CA_CERTS)$")
@@ -1985,6 +1991,8 @@ def _hooks(rep: Report, rel: str, hooks, line) -> None:
 def _loads_code(name: str, val: str) -> bool:
     """Whether an environment variable (name in capitals) makes ordinary programs run something else."""
     if name in OPTION_ENV:
+        if name == "NODE_OPTIONS":
+            return any(not w.isdigit() and not HARMLESS_NODE.fullmatch(w) for w in option_words(val))
         return bool(OPTION_ENV[name].search(val))
     # GIT_CONFIG_COUNT, _KEY_n, _VALUE_n, _GLOBAL... set any git option, including the ones that run programs.
     known = name in RUN_ENV or name.startswith("GIT_CONFIG_") and name != "GIT_CONFIG_NOSYSTEM"

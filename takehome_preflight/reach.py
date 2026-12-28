@@ -131,6 +131,9 @@ _PY_TRY = (".py", "/__init__.py", "/__main__.py", ".pyw", ".so", ".pyd")
 
 _PATHLIKE = re.compile(r"[\w@.+~/\\-]+")
 _QUOTED = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'")
+_OPTION_WORD = re.compile(r"(?:[^\s\"]|\"(?:[^\\\"]|\\.)*(?:\"|\Z))+", re.S)
+_OPTION_SLASH = re.compile(r"\\(.)", re.S)
+_OPTION_QUOTE = re.compile(r"\"((?:[^\\\"]|\\.)*)(?:\"|\Z)", re.S)
 _SHEBANG = re.compile(r"\ufeff?#![^\n]*")
 _SELF = r"[\"']?(?:\$0|\$\{?BASH_SOURCE(?:\[0\])?\}?|\$\{0\}|\$\{\(%\):-%[xN]\})[\"']?"
 _HERE = re.compile(r"\s*(?:(?:CDPATH=\s+)?(?:cd|realpath|readlink\s+-f)\s+(?:-P\s+)?(?:--\s+)?)?[\"']?(?:\$\(\s*|`)?dirname\s+"
@@ -219,6 +222,13 @@ _ASSIGN = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
 _DQ_PLAIN = re.compile(r"[^\\\"`$]+")
 
 
+def option_words(value: str) -> List[str]:
+    """NODE_OPTIONS and its like, split as Node does: double quotes hold spaces, and a backslash works inside them."""
+    words = [_OPTION_QUOTE.sub(lambda m: _OPTION_SLASH.sub(r"\1", m.group(1)), w) for w in _OPTION_WORD.findall(value)]
+    # Node takes --a_b for --a-b.
+    return [w.partition("=")[0].replace("_", "-") + w[len(w.partition("=")[0]):] if w[:2] == "--" else w for w in words]
+
+
 class Shell:
     """Splits shell text into commands. Every part of the text ends up in some command: what is inside
     ``$(...)``, backticks, a subshell or a here-document is a command of its own."""
@@ -277,8 +287,7 @@ class Shell:
             return self.known(t[i + 1:j]), j + 1
         nxt = t[i + 1:i + 2]
         if t.startswith("$((", i):
-            j = self.find("))", i)
-            return OPEN, (j + 2 if j > 0 else self.unclosed(i, "bracket"))
+            return OPEN, self.arithmetic(i, depth)
         if nxt == "(":
             if over(self.out, NESTING, depth, self.path, self.line(i)):
                 return OPEN, i + 2
@@ -303,6 +312,28 @@ class Shell:
             return "", i + 1          # $'...': the quote is read next
         m = _NAME.match(t, i + 1)
         return ("\x01%s\x02" % m.group(), m.end()) if m else ("$", i + 1)
+
+    def arithmetic(self, i: int, depth: int) -> int:
+        """Where the ``$((`` at ``i`` ends. Commands inside it run, so they are read too."""
+        if over(self.out, NESTING, depth, self.path, self.line(i)):
+            return i + 3
+        t, j, open_ = self.t, i + 3, 0
+        while j < len(t):
+            c = t[j]
+            if c == "\\":
+                j += 2
+            elif c == "`" or c == "$":
+                j = self.dollar(j, depth + 1)[1]
+            elif c == ")" and not open_:
+                if t[j + 1:j + 2] == ")":
+                    return j + 2
+                self.out.gap(self.path, self.line(i), "it has brackets here that this tool can't tell apart",
+                             "They can hold a sum or a command.")
+                return j + 1
+            else:
+                open_ += (c == "(") - (c == ")")
+                j += 1
+        return self.unclosed(i, "bracket")
 
     def known(self, inner: str) -> str:
         """Commands whose output only means "the project's folder" or a program's name."""
@@ -1083,9 +1114,9 @@ class Reach:
         for rx in (_PATHLIKE, _QUOTED):
             for m in rx.finditer(text):
                 word = m.group() if rx is _PATHLIKE else m.group(1) or m.group(2) or ""
-                if rx is _PATHLIKE and "." not in word and "/" not in word or not word.strip("./"):
+                if rx is _PATHLIKE and lang != "sh" and "." not in word and "/" not in word or not word.strip("./"):
                     continue
-                for w in (word, word.rstrip(".")):
+                for w in dict.fromkeys((word, word.rstrip("."), word.strip("\\"), word.replace("\\", ""))):
                     if posixpath.basename(w.replace("\\", "/")).lower() in self.base:
                         for path in self.resolve(w, bases):
                             found.setdefault(path, m.start())
@@ -1347,7 +1378,7 @@ class Reach:
             elif name in COMMAND_ENV:
                 self.handed([value], "sh", path, cmd.line, bases, out)
             elif name in OPTION_ENV:
-                self.interpreter(OPTION_ENV[name], value.split(), Cmd(cmd.line), path, bases, out, lookup)
+                self.interpreter(OPTION_ENV[name], option_words(value), Cmd(cmd.line), path, bases, out, lookup)
             else:
                 self.started(value, path, cmd.line, bases, out, "auto", loads=True)
 
