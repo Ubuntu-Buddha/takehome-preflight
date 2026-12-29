@@ -101,8 +101,12 @@ class Stopped(unittest.TestCase):
         self.assertIn("b.js", out)
 
     def test_same_answer_as_an_unlimited_scan(self):
-        with open(os.path.join(self.root, "\udcff\u202e.sh"), "w") as fh:
-            fh.write("x\n")
+        try:
+            with open(os.path.join(self.root, "\udcff\u202e.sh"), "w") as fh:
+                fh.write("x\n")
+        except OSError:     # macOS refuses the name
+            with open(os.path.join(self.root, "\u202e.sh"), "w") as fh:
+                fh.write("x\n")
         a, b = scanner.scan_here(self.root), takehome_preflight.scan(self.root)
         self.assertEqual(a.to_dict(), b.to_dict())
         self.assertEqual(b.unfinished, "")

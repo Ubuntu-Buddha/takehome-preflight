@@ -183,7 +183,7 @@ class Cli(unittest.TestCase):
             materialize(d, CLEAN["clean_python_api"])
             r = self.run_cli(d)
             self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertIn("nothing was executed", r.stdout)
+            self.assertIn("nothing was executed", " ".join(r.stdout.split()))      # the line may wrap
 
     def test_version(self):
         r = self.run_cli("--version")

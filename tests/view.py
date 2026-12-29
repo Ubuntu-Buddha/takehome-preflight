@@ -42,5 +42,5 @@ def report(files, links=None, **options) -> Report:
         for path, target in (links or {}).items():
             full = os.path.join(root, path)
             os.makedirs(os.path.dirname(full), exist_ok=True)
-            os.symlink(target, full)
+            os.symlink(target.replace("/", os.sep), full)
         return scan_here(root, **options)

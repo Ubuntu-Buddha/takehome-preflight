@@ -43,7 +43,7 @@ def report(files, links=None, target=""):
             write(d, rel, content)
         for rel, to in (links or {}).items():
             os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
-            os.symlink(to, os.path.join(d, rel))
+            os.symlink(to.replace("/", os.sep), os.path.join(d, rel))
         return scan(os.path.join(d, target))
 
 

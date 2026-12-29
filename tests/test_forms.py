@@ -71,7 +71,7 @@ class Forms(unittest.TestCase):
         folder, end = os.path.dirname(want), os.path.splitext(want)[1]
         if want in files and end in NEXT and files[want] in PLAIN:
             body, name = NEXT[end]
-            deep = os.path.join(folder, name)
+            deep = folder + "/" + name if folder else name
             body = body % (folder + "/" if folder else "") if "%" in body else body
             rep = report({**files, want: body, deep: ""})
             got = [f for s in rep.starts for f in s["files"] if f["path"] == deep]
@@ -101,7 +101,7 @@ class Complete(unittest.TestCase):
             with self.subTest(command):
                 rep = hook(command, files={"x.awk": "BEGIN {}\n", "a.js": "let a = 1;\n", "a.sh": "awk -f x.awk\n"})
                 self.assertIn("x.awk", listed(rep))
-                self.assertIn(("x.awk", True), [(g["path"], "did not read it" in g["what"]) for g in rep.gaps])
+                self.assertIn(("x.awk", True), [(g["path"], "did not read it" in g["what"] or "doesn't follow its language" in g["what"]) for g in rep.gaps])
 
     def test_a_dockerfile_is_read_not_only_searched_for_names(self):
         for line, want in (("RUN npm run q", "x.sh"), ('RUN ["npm", "run", "q"]', "x.sh"), ("CMD npm run q", "x.sh"),

@@ -35,6 +35,8 @@ GIT_DEPTH = _limit("GIT_DEPTH", 20, "git settings that include each other were f
                    "The files after that were not read.")
 NESTING = _limit("NESTING", 20, "text nested more than %d levels deep was not taken apart",
                  "No real command or setting nests this deep.")
+JSON_DEPTH = _limit("JSON_DEPTH", 200, "it nests more than %d levels deep",
+                    "No real settings file nests this deep. Python's own reader stops at a depth that differs by version.")
 CODE_LINE = _limit("CODE_LINE", 5000, "a line of more than %d characters was not followed",
                    "The code is packed into one long line, so what it loads and starts can't be listed "
                    "piece by piece. The patterns of the marks were still searched in it.")

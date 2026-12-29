@@ -32,8 +32,15 @@ Secrets being sent out isn't looked for at all, not even in what runs by itself:
 
 ## Following
 
-- `WORKDIR` in a Dockerfile isn't applied. A `cd` to a full path is matched to a repo folder by its last parts only.
+- `WORKDIR` in a Dockerfile isn't applied. A `cd` to a full path is matched to a repo folder by its last parts, and
+  is an item to read as well, whether a folder matches or not.
 - Setting `PATH` in an editor task's own options makes its command "can't name", even when the file is in the repo.
+- An editor task that runs `npm install` is listed as that command. What the install starts is listed under "when you run
+  npm install", not under opening the folder.
+- A sample settings file that a setup command copies, and a local settings file that direnv loads only if it is there, are
+  items to read yourself, though most are harmless.
+- A file such as LICENSE or VERSION is taken as text where Python or JavaScript only opens it in one of the usual ways. Copied
+  in a Dockerfile, or opened in another way, it is an item to read yourself.
 - A `.sql` file handed to a database program is an item to read yourself, though most hold no commands.
 - Names are followed if they stand in the file, also through variables and simple joins. A name that can mean several
   files means all of them, so a file can be listed that isn't used. Values that are put together in other ways, read
@@ -64,5 +71,6 @@ Secrets being sent out isn't looked for at all, not even in what runs by itself:
 
 ## Not tried
 
-macOS and Windows; real package managers, editors, git hosts and AI tools. When something runs is taken from
+Real package managers, editors, git hosts and AI tools. The tests run on Linux, macOS and Windows with made-up
+repos. When something runs is taken from
 documentation, and can differ between versions.

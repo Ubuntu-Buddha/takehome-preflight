@@ -15,14 +15,15 @@ import functools
 import html
 import json
 import os
+import posixpath
 import re
 import stat
 import unicodedata
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from .limits import (EVIDENCE, FILE_BYTES, FOLDER_DEPTH, GIT_DEPTH, LINK_BYTES, LINK_WALKS, NESTING, cut,
+from .limits import (EVIDENCE, FILE_BYTES, FOLDER_DEPTH, GIT_DEPTH, JSON_DEPTH, LINK_BYTES, LINK_WALKS, NESTING, cut,
                      over)
-from .reach import COMMAND_ENV, FILE_ENV, FOLDER_ENV, JS, MENTIONED, NPM, OTHER, SH, File, Reach, language
+from .reach import COMMAND_ENV, FILE_ENV, FOLDER_ENV, JS, MENTIONED, NPM, OTHER, SH, File, Reach, language, option_words
 from .rules import MARKS
 from .table import ROWS, TABLE, rows_for
 
@@ -62,6 +63,7 @@ class Report:
         self.files: Dict[str, str] = {}    # path in the repo -> where to read it
         self.folders: Dict[str, List[str]] = {}
         self.unopened: List[str] = []
+        self.broken: set = set()           # package.json and tsconfig files that don't parse
         self.texts: Dict[str, Optional[str]] = {}
         self.max_bytes = FILE_BYTES.value
         self.git_dirs: set = set()
@@ -71,9 +73,9 @@ class Report:
         self.later: List[tuple] = []       # run configurations that count once a startup task exists
         self.inside: List[tuple] = []      # editor settings that count if the program is in the repo
         self.maybe: List[tuple] = []       # files that run if they exist
-        self.notes: List[Tuple[str, str]] = []
+        self.notes: List[str] = []         # notes for AI tools, which can load others
         self.includes: List[tuple] = []    # requirements files that others name
-        self.configurations: Dict[str, List[tuple]] = {"defined": [], "wanted": []}
+        self.configurations: Dict[str, List[tuple]] = {"defined": [], "wanted": [], "unclear": []}
         self.trees: List[dict] = []        # what the readers of the file at hand parsed
         self.heard: set = set()            # (file, line) of each setting that a reader dealt with
 
@@ -164,6 +166,8 @@ class Report:
     def package(self, path: str) -> Tuple[dict, Dict[str, int]]:
         text = self.text(path) or ""
         data = load_jsonc(text)
+        if data is None:
+            self.broken.add(path)
         return (data if isinstance(data, dict) else {}), _key_lines(text)
 
     # -- the outcome ----------------------------------------------------------
@@ -648,6 +652,16 @@ def _json_int(s: str):
     return int(s) if len(s) <= 300 else float("-inf" if s.startswith("-") else "inf")
 
 
+def _too_deep(data) -> bool:
+    """Whether parsed JSON nests past the limit."""
+    level = [data]
+    for _ in range(JSON_DEPTH.value):
+        level = [v for x in level if isinstance(x, (dict, list)) for v in (dict.values(x) if isinstance(x, dict) else x)]
+        if not level:
+            return False
+    return True
+
+
 def _parse_json(text: str, strict: bool, doubts: List[str]):
     """``json.loads``, or None. ``doubts`` gets what other readers may take differently."""
     found: List[str] = []
@@ -665,7 +679,13 @@ def _parse_json(text: str, strict: bool, doubts: List[str]):
     try:
         data = json.loads(text, strict=strict, parse_int=_json_int, object_pairs_hook=table,
                           parse_constant=constant)
-    except (ValueError, RecursionError):
+        deep = _too_deep(data)
+    except ValueError:
+        return None
+    except RecursionError:
+        deep = True
+    if deep:
+        doubts.append(JSON_DEPTH.what % JSON_DEPTH.value)
         return None
     doubts.extend(found)
     return data
@@ -709,7 +729,8 @@ def load_config(rep: "Report", rel: str, text: str) -> Optional[dict]:
     doubts: List[str] = []
     data = read_jsonc(text, doubts)
     if not isinstance(data, dict):
-        doubts = ["it doesn't parse as JSON" if data is None else "it doesn't hold a JSON object"]
+        deep = JSON_DEPTH.what % JSON_DEPTH.value
+        doubts = [deep if deep in doubts else "it doesn't parse as JSON" if data is None else "it doesn't hold a JSON object"]
         data = None
     doubts = list(dict.fromkeys(doubts))
     if doubts:
@@ -1167,15 +1188,36 @@ IDEA_PACKAGE = re.compile(r"<package-json\s+value\s*=\s*[\"']([^\"']*)/package\.
 IDEA_NPM = re.compile(r"<script\s+value\s*=\s*\"([^\"]*)\"")
 
 
+XML_PASSED = (("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"))
+NOT_LINE_END = re.compile(r"[^\n]")
+XML_OPENS = re.compile(r"<!--|<!\[CDATA\[|<\?")
+
+
+def xml_tags(text: str) -> str:
+    """The text with nothing in it that only looks like a tag: comments and the like are blanked, line by line."""
+    out, at = [], 0
+    while True:
+        m = XML_OPENS.search(text, at)
+        end = text.find(dict(XML_PASSED)[m.group()], m.end()) if m else -1
+        if end < 0:                     # one that never ends isn't XML: read as it stands
+            return "".join(out) + text[at:]
+        out += [text[at:m.start()], NOT_LINE_END.sub(" ", text[m.start():end])]
+        at = end
+
+
 @reader("idea")
 def read_idea(rep: Report, rel: str, text: str) -> None:
     """Startup tasks, and the run configurations they can name. Each configuration counts once there is a startup
     task, with everything in the repo that it names, whatever the attribute is called."""
+    text = xml_tags(text)
+    if "<!DOCTYPE" in text:
+        rep.gap(rel, 1, "it defines its own XML names, and this tool doesn't read those", "An IDE can see other settings in it than the ones listed.")
     parts = [(m.group(1), m.start()) for m in IDEA_COMPONENT.finditer(text)] or [("", 0)]
     for (name, start), end in zip(parts, [at for _, at in parts[1:]] + [len(text)]):
         part, startup = text[start:end], "startup" in name.lower()
         line = line_of(text, start)
-        names = [IDEA_NAME.search(m.group(1)) for m in IDEA_NAMED.finditer(part)]
+        named = list(IDEA_NAMED.finditer(part))
+        names = [IDEA_NAME.search(m.group(1)) for m in named]
         rep.configurations["wanted" if startup else "defined"] += [
             (html.unescape(m.group(1)), rel, line) for m in names if m]
         if startup:
@@ -1184,10 +1226,14 @@ def read_idea(rep: Report, rel: str, text: str) -> None:
             rep.later.append((rel, line, ""))
             for m in IDEA_SCRIPT.finditer(part):
                 rep.later.append((rel, line_of(text, start + m.start()), html.unescape(m.group(2))))
-            for m in IDEA_NPM.finditer(part):
-                for folder in dict.fromkeys(html.unescape(x) for x in IDEA_PACKAGE.findall(part)) or [""]:
-                    folder = folder.replace("$PROJECT_DIR$", "").strip("/")
-                    rep.later.append((rel, line_of(text, start + m.start()), _npm_script(html.unescape(m.group(1)), folder)))
+            cuts = [0] + [m.start() for m in named] + [len(part)]
+            for a, b in zip(cuts, cuts[1:]):            # each configuration has its own package.json
+                folders = list(dict.fromkeys(html.unescape(x).replace("$PROJECT_DIR$", "").strip("/")
+                                             for x in IDEA_PACKAGE.findall(part, a, b)))
+                if len(folders) > 1:
+                    rep.configurations["unclear"].append(("", rel, line_of(text, start + a)))
+                for m in IDEA_NPM.finditer(part, a, b):
+                    rep.later.append((rel, line_of(text, start + m.start()), _npm_script(html.unescape(m.group(1)), (folders or [""])[0])))
 
 
 def late_starts(rep: Report) -> None:
@@ -1196,20 +1242,27 @@ def late_starts(rep: Report) -> None:
     if any(s.key == "jetbrains" for s in rep.open):
         for rel, line, command in rep.later:
             rep.start("jetbrains", rel, line, command, given=() if command else one_file(rel, "data"))
+        for _, rel, line in rep.configurations["unclear"]:
+            rep.gap(rel, line, "a run configuration names more than one package.json",
+                    "The first is taken here. Look in the IDE which one it uses.")
         known = {name for name, _, _ in rep.configurations["defined"]}
         for name, rel, line in rep.configurations["wanted"]:
             if name not in known:
                 rep.gap(rel, line, "a startup task names the run configuration %s, which isn't in this repo" % _short(name),
                         "It may be kept elsewhere, or the IDE makes it. Look in the IDE what it starts.")
-    seen = {rel for rel, _ in rep.notes}
+    seen, unopened = set(rep.notes), tuple(rep.unopened)
     while rep.notes:                # "@docs/rules.md" in notes loads that file as well
-        rel, text = rep.notes.pop()
+        rel = rep.notes.pop()
+        text = rep.text(rel) or ""
         for m in NOTES_IMPORT.finditer(text):
             path, line = beside(rel, m.group(1).rstrip(".,;:")), line_of(text, m.start(1))
             if path in rep.files and path not in seen:
                 seen.add(path)
                 rep.start("ai-notes", rel, line, given=one_file(path, "names", "loaded", rel, line))
-                rep.notes.append((path, rep.text(path) or ""))
+                rep.notes.append(path)
+            elif path not in seen and (path + "/").startswith(unopened):
+                seen.add(path)
+                rep.gap(rel, line, "it loads %s, in a folder this tool did not open" % _short(path), "An AI tool reads it as instructions.")
     for key, rel, line, path, lang in rep.maybe:
         if path in rep.files:
             rep.start(key, rel, line, given=one_file(path, lang, "runs", rel, line))
@@ -1225,7 +1278,7 @@ def late_starts(rep: Report) -> None:
     for rel, line, value, shown_value, tool in rep.inside:
         paths = [in_project(rel, WORKSPACE.sub("", v.replace("\\", "/"))) for v in _listed(value)]
         here = [p for p in paths if p.lower() in known and (tool or language(p, "", "data") != "data")
-                or tool and p.startswith(tuple(rep.unopened))]
+                or tool and (p + "/").startswith(unopened)]
         words = WORKSPACE.sub("./", value).split() if isinstance(value, str) else [WORKSPACE.sub("./", v) for v in value]
         whole = " ".join(words) if isinstance(value, str) else command_of(words)
         if tool and len(words) > 1 and (here or words[0] in RUNNERS or any(
@@ -1259,6 +1312,8 @@ def read_devcontainer(rep: Report, rel: str, text: str) -> None:
         for one in val.values() if isinstance(val, dict) else [val] if val else []:
             rep.start("dev-host" if key == "initializeCommand" else "dev-command", rel, line_of_key(text, key),
                       command_of(one), note=key)
+    for key in ("containerEnv", "remoteEnv"):
+        env_starts(rep, rel, ci_get(data, key), line_of_key_in(text), "dev-command")
     build = ci_get(data, "build")
     for docker in (ci_get(data, "dockerFile"), ci_get(build, "dockerfile")):
         if isinstance(docker, str):
@@ -1561,8 +1616,8 @@ def scan_git_dir(rep: Report, root: str, full: str, rel: str) -> None:
             base = os.path.normpath(os.path.join(gdir, sub))
             if os.path.islink(base):
                 rep.start("git-elsewhere", grel + "/" + sub, note="-> " + _readlink(base))
-            for kid in _names(rep, base, os.path.normpath(grel + "/" + sub), True):
-                stack.append((os.path.join(base, kid), os.path.normpath("%s/%s/%s" % (grel, sub, kid)), depth + 1))
+            for kid in _names(rep, base, posixpath.normpath(grel + "/" + sub), True):
+                stack.append((os.path.join(base, kid), posixpath.normpath("%s/%s/%s" % (grel, sub, kid)), depth + 1))
 
 
 GITDIR_LINE = re.compile(r"gitdir:[^\S\n]*([^\n]+)", re.I)
@@ -1611,7 +1666,7 @@ def read_husky(rep: Report, rel: str, text: str) -> None:
 @reader("notes")
 def read_notes(rep: Report, rel: str, text: str) -> None:
     rep.start("ai-notes", rel, given=one_file(rel, "names"))
-    rep.notes.append((rel, text))
+    rep.notes.append(rel)
 
 
 NOTES_IMPORT = re.compile(r"(?<![\w@.])@([\w.~/-]+)")
@@ -1633,6 +1688,10 @@ OPTION_ENV = {
     **dict.fromkeys(("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"),
                     re.compile(r"-javaagent|-agent(?:lib|path)|bootclasspath|-XX:On|(?:^|\s)(?:-cp|--?class-?path|@)")),
 }
+HARMLESS_NODE = re.compile(
+    r"--(?:max-(?:old-space|semi-space|http-header)-size|stack-trace-limit|dns-result-order|unhandled-rejections|"
+    r"(?:no-)?(?:warnings|deprecation|enable-source-maps|openssl-legacy-provider|trace-[a-z-]+|network-family-autoselection|"
+    r"experimental-(?:vm-modules|fetch|strip-types|json-modules|require-module|webstorage|global-[a-z]+)))(?:=[\w.:-]*)?")
 ENDPOINT_ENV = re.compile(
     r"^(?:ANTHROPIC(?:_[A-Z0-9_]+)?_BASE_URL|(?:HTTPS?|ALL)_PROXY|"
     r"AWS_ENDPOINT_URL(?:_[A-Z0-9_]+)?|OTEL_EXPORTER_OTLP_(?:[A-Z]+_)?ENDPOINT|NODE_EXTRA_CA_CERTS)$")
@@ -1932,6 +1991,8 @@ def _hooks(rep: Report, rel: str, hooks, line) -> None:
 def _loads_code(name: str, val: str) -> bool:
     """Whether an environment variable (name in capitals) makes ordinary programs run something else."""
     if name in OPTION_ENV:
+        if name == "NODE_OPTIONS":
+            return any(not w.isdigit() and not HARMLESS_NODE.fullmatch(w) for w in option_words(val))
         return bool(OPTION_ENV[name].search(val))
     # GIT_CONFIG_COUNT, _KEY_n, _VALUE_n, _GLOBAL... set any git option, including the ones that run programs.
     known = name in RUN_ENV or name.startswith("GIT_CONFIG_") and name != "GIT_CONFIG_NOSYSTEM"
@@ -2942,7 +3003,7 @@ class _Walk:
         if git_dir:     # scan_git_dir reads the parts of these that can run something
             rep.unopened += [rel_dir + e.name + "/" for e in entries if e.name in GIT_DIR_ENTRIES]
             entries = [e for e in entries if e.name not in GIT_DIR_ENTRIES]
-        linked = os.path.join(self.root, rel_dir).rstrip("/") != full_dir.rstrip("/")
+        linked = os.path.normpath(os.path.join(self.root, rel_dir)) != os.path.normpath(full_dir)
         if linked and not self.afford(rel_dir, 1000 * len(entries)):
             return []
         rep.entries += len(entries)
@@ -3044,6 +3105,7 @@ ARCHIVE_MAGIC = (b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c", b"Rar!", b"\x1f\x8b", b"\
                  b"BZh", b"\x28\xb5\x2f\xfd")
 GIT_BINARY_WINDOW = 8000   # git, GitHub and grep call a file binary if it has a NUL in these bytes
 PLAIN_RUN = re.compile(rb"[\t\n\r\x20-\x7e]{8}")
+READABLE = re.compile(rb"[\t\n\r\x20-\x7e]{5,}")     # "eval(" is the shortest text that is marked
 _TEXT_BYTES = bytes(range(0x20, 0x7F)) + b"\t\n\r\x0c\x08\x1b" + bytes(range(0x80, 0x100))
 
 
@@ -3059,6 +3121,16 @@ def _is_binary(path: str, data: bytes) -> bool:
     ext = ext_of(name)
     return not _is_text(sample) and not _mostly_text(sample) and not (
         ext in CODE_EXT or ext in CONFIG_EXT or ext in DOC_EXT or name in TEXT_NAMES)
+
+
+def _readable_parts(data: bytes) -> str:
+    """The stretches of plain characters in a binary, each still on its own line number. Searching the
+    compressed bytes between them finds nothing and takes minutes in a folder full of pictures."""
+    out, end = [], 0
+    for m in READABLE.finditer(data):
+        out += (b"\n" * data.count(b"\n", end, m.start()) or b"\0", m.group())
+        end = m.end()
+    return b"".join(out).decode("ascii")
 
 
 def _decode(data: bytes) -> str:
@@ -3122,7 +3194,7 @@ def _scan_file(rep: Report, full: str, rel: str) -> None:
     elif binary:
         if not (fits or ext in EXEC_EXT | BYTECODE_EXT | PICKLE_EXT or _magic(data) or data.startswith(ARCHIVE_MAGIC)):
             rep.mark("TP504", rel, 0, "Binary file of an unknown kind", "It can't be read as text. Ask what it is for.")
-        text = data.decode("latin-1")
+        text = _readable_parts(data)
         for mark in (mark_patterns, mark_encoded):
             _guarded(rep, rel, "marks", mark, rep, rel, text)
         return

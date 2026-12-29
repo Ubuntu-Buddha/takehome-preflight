@@ -98,7 +98,7 @@ All options, and how to read a report: [docs/usage.md](docs/usage.md).
 - **Builds and tests:** Cargo, Gradle, Maven wrappers and pytest
 - **Git:** hooks, and settings that start programs
 
-It follows each one into the files it starts. When it can't follow something, it tells you to read it yourself.
+It follows each one into the files it starts. When it notices that it can't follow something, it tells you to read it yourself.
 The [full list](docs/what-it-knows.md) has every file and setting it knows.
 
 ## What it can't tell you
@@ -109,7 +109,7 @@ The [full list](docs/what-it-knows.md) has every file and setting it knows.
   fake job tests do hide it there.
 - **It doesn't look inside the packages** an install downloads.
 - **It only knows what's on its list.** Known gaps are in [docs/misses.md](docs/misses.md).
-- **It's new.** It has been tested on Linux with made-up repos, not yet on macOS or Windows, or against the real
+- **It's new.** Its tests run on Linux, macOS and Windows, but with made-up repos. It hasn't been tried against the real
   editors, AI tools and package managers.
 
 So still open code you don't trust in a throwaway virtual machine, with no passwords, keys or wallets on it. Already
