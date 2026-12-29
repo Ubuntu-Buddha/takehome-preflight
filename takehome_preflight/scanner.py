@@ -3105,6 +3105,7 @@ ARCHIVE_MAGIC = (b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c", b"Rar!", b"\x1f\x8b", b"\
                  b"BZh", b"\x28\xb5\x2f\xfd")
 GIT_BINARY_WINDOW = 8000   # git, GitHub and grep call a file binary if it has a NUL in these bytes
 PLAIN_RUN = re.compile(rb"[\t\n\r\x20-\x7e]{8}")
+READABLE = re.compile(rb"[\t\n\r\x20-\x7e]{5,}")     # "eval(" is the shortest text that is marked
 _TEXT_BYTES = bytes(range(0x20, 0x7F)) + b"\t\n\r\x0c\x08\x1b" + bytes(range(0x80, 0x100))
 
 
@@ -3120,6 +3121,16 @@ def _is_binary(path: str, data: bytes) -> bool:
     ext = ext_of(name)
     return not _is_text(sample) and not _mostly_text(sample) and not (
         ext in CODE_EXT or ext in CONFIG_EXT or ext in DOC_EXT or name in TEXT_NAMES)
+
+
+def _readable_parts(data: bytes) -> str:
+    """The stretches of plain characters in a binary, each still on its own line number. Searching the
+    compressed bytes between them finds nothing and takes minutes in a folder full of pictures."""
+    out, end = [], 0
+    for m in READABLE.finditer(data):
+        out += (b"\n" * data.count(b"\n", end, m.start()) or b"\0", m.group())
+        end = m.end()
+    return b"".join(out).decode("ascii")
 
 
 def _decode(data: bytes) -> str:
@@ -3183,7 +3194,7 @@ def _scan_file(rep: Report, full: str, rel: str) -> None:
     elif binary:
         if not (fits or ext in EXEC_EXT | BYTECODE_EXT | PICKLE_EXT or _magic(data) or data.startswith(ARCHIVE_MAGIC)):
             rep.mark("TP504", rel, 0, "Binary file of an unknown kind", "It can't be read as text. Ask what it is for.")
-        text = data.decode("latin-1")
+        text = _readable_parts(data)
         for mark in (mark_patterns, mark_encoded):
             _guarded(rep, rel, "marks", mark, rep, rel, text)
         return

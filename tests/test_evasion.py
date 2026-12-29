@@ -7,12 +7,14 @@ file does not flag itself.
 """
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -104,6 +106,33 @@ class NulBytes(unittest.TestCase):
             rep = scan(d)
         self.assertEqual([(f.rule) for f in rep.findings], [])
         self.assertEqual(rep.exit_code(), 0)
+
+    def test_code_kept_in_a_binary_is_marked_on_its_own_line(self):
+        noise = bytes(range(128, 256)) * 40 + bytes(range(9)) * 60     # no readable byte, and no line end
+        code = b"eval(x);\nfetch(atob(process.env.K))\nvar u = 'aHR0cHM6Ly9ldmlsLmV4YW1wbGUvcA==';"
+        for start in (b"\x89PNG\r\n\x1a\n\0", b"PK\x03\x04\0", b"\0\1\2\3"):
+            for before in (b"", b"\n", b"\x80\n\x81\n", b"ok\n\n\x80"):
+                with self.subTest(start=start, before=before), tempfile.TemporaryDirectory() as d:
+                    data = start + noise + before + noise + code + noise + b"\n\x80eval(y)\x80"
+                    write(d, "assets/logo.png", data)
+                    lines = {m["rule"]: m["lines"] for m in scan(d).marks}
+                    at = data[:data.index(code)].count(b"\n") + 1
+                    self.assertEqual(lines.get("TP302"), [at, at + 3])
+                    self.assertEqual((lines.get("TP305"), lines.get("TP304")), ([at + 1], [at + 2]))
+
+    def test_the_shortest_marked_text_in_a_binary_is_found(self):
+        for code in (b"eval(", b"Function(", b"nc -e", b"mkfifo"):
+            with self.subTest(code), tempfile.TemporaryDirectory() as d:
+                write(d, "x.dat", b"\0\1\2\3" * 500 + code + b"\0\1\2\3" * 500)
+                self.assertTrue({m["rule"] for m in scan(d).marks} - {"TP504"})
+
+    def test_only_the_readable_parts_of_a_binary_are_searched(self):
+        # A folder with many pictures and archives used to run into the time limit.
+        noise = random.Random(7).randbytes(300_000)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(scanner, "mark_patterns") as seen:
+            write(d, "a.bin", b"\0" + noise)
+            scan(d)
+        self.assertLess(sum(len(c.args[2]) for c in seen.call_args_list), len(noise) / 10)
 
 
 class NothingUnscannedIsClean(unittest.TestCase):

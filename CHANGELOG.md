@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
 - Findings have no severity any more. The patterns are marks: they only ever raise the exit code, and only
   on something that runs by itself.
 - `--list-rules` is now `--list-triggers`. The JSON report has `runs_by_itself`, `read_yourself`, `marks` and `not_judged`.
+- Pictures, archives and other binaries are searched only where they hold readable text, with the same line numbers.
+  A folder with thousands of them no longer runs into the time limit.
 
 ### Added
 
