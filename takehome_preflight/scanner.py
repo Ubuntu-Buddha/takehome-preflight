@@ -1301,19 +1301,39 @@ WORKSPACE = re.compile(r"\$\{(?:workspaceFolder|workspaceRoot)(?::[^{}]*)?\}[/\\
 FOLDER_NOTE = "every file in "
 DEV_COMMANDS = ("initializeCommand", "onCreateCommand", "updateContentCommand", "postCreateCommand",
                 "postStartCommand", "postAttachCommand")
+DEVC_USUAL_FOLDER = re.compile(r"(?:/workspaces?(?:/(?:[\w-][\w.-]*|\$\{localWorkspaceFolderBasename\}))*/?)?")
+_SYSTEM_PART = r"(?:\$\{containerEnv:PATH\}|/(?:usr|opt|bin|sbin|root|home|go)(?:/(?!\.\.?(?:[/:]|\Z))[\w.@+-]+)*/?)"
+SYSTEM_PATH = re.compile(r"%s(?::%s)*" % (_SYSTEM_PART, _SYSTEM_PART))
+DOCKER_ENV = re.compile(r"(--env-file|--env|-[ditPq]*e)(?:=?(.+))?", re.S)
 DEVC_RISKY_MOUNT = re.compile(r"source=(/|\$\{localEnv:(HOME|USERPROFILE)\})(,|$)|\.ssh|docker\.sock")
 
 
 @reader("devcontainer")
 def read_devcontainer(rep: Report, rel: str, text: str) -> None:
     data = config(rep, rel, text)
+    # A PATH of system folders can still lead into the project if a mount or another working folder puts it there.
+    usual = DEVC_USUAL_FOLDER.fullmatch(as_command(ci_get(data, "workspaceFolder"))) and not any(
+        ci_get(data, key) for key in ("workspaceMount", "mounts", "runArgs", "dockerComposeFile", "dockerFile", "build"))
     for key in DEV_COMMANDS:
         val = ci_get(data, key)
         for one in val.values() if isinstance(val, dict) else [val] if val else []:
             rep.start("dev-host" if key == "initializeCommand" else "dev-command", rel, line_of_key(text, key),
                       command_of(one), note=key)
     for key in ("containerEnv", "remoteEnv"):
-        env_starts(rep, rel, ci_get(data, key), line_of_key_in(text), "dev-command")
+        env = ci_get(data, key)
+        if usual and isinstance(env, dict):
+            env = {k: v for k, v in env.items() if str(k).upper() != "PATH" or not SYSTEM_PATH.fullmatch(str(v))}
+        env_starts(rep, rel, env, line_of_key_in(text), "dev-command")
+    run_args = [as_command(a) for a in _listed(ci_get(data, "runArgs"))]
+    for i, arg in enumerate(run_args):
+        m = DOCKER_ENV.fullmatch(arg)
+        value = (m.group(2) or " ".join(run_args[i + 1:i + 2])) if m else ""
+        if m and m.group(1).endswith("-file"):
+            rep.gap(rel, line_of_key(text, "runArgs"), "it takes environment settings from the file %s" % _short(value),
+                    "Some settings make programs start something. Read that file.")
+        elif m:
+            name, _, setting = value.partition("=")
+            env_starts(rep, rel, {name: setting}, lambda _: line_of_key(text, "runArgs"), "dev-command")
     build = ci_get(data, "build")
     for docker in (ci_get(data, "dockerFile"), ci_get(build, "dockerfile")):
         if isinstance(docker, str):
@@ -1331,7 +1351,7 @@ def read_devcontainer(rep: Report, rel: str, text: str) -> None:
             rep.maybe.append(("dev-build", rel, line, beside(rel, "devcontainer-feature.json", name), "data"))
         else:
             rep.start("dev-build", rel, line, note="the feature %s, downloaded from there" % name)
-    risky = [as_command(a) for a in (data.get("runArgs") or []) + (data.get("mounts") or [])
+    risky = [as_command(a) for a in _listed(ci_get(data, "runArgs")) + _listed(ci_get(data, "mounts"))
              if DEVC_RISKY_MOUNT.search(as_command(a)) or "--privileged" in as_command(a) or "--network=host" in as_command(a)]
     if risky or data.get("privileged") is True:
         rep.mark("TP107", rel, line_of_key(text, "runArgs") or line_of_key(text, "mounts"),
@@ -3105,7 +3125,7 @@ ARCHIVE_MAGIC = (b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c", b"Rar!", b"\x1f\x8b", b"\
                  b"BZh", b"\x28\xb5\x2f\xfd")
 GIT_BINARY_WINDOW = 8000   # git, GitHub and grep call a file binary if it has a NUL in these bytes
 PLAIN_RUN = re.compile(rb"[\t\n\r\x20-\x7e]{8}")
-READABLE = re.compile(rb"[\t\n\r\x20-\x7e]{5,}")     # "eval(" is the shortest text that is marked
+READABLE = re.compile(rb"[\t-\r\x20-\x7e]{4,}")     # "t.ly" is the shortest text that is marked
 _TEXT_BYTES = bytes(range(0x20, 0x7F)) + b"\t\n\r\x0c\x08\x1b" + bytes(range(0x80, 0x100))
 
 

@@ -121,7 +121,7 @@ class NulBytes(unittest.TestCase):
                     self.assertEqual((lines.get("TP305"), lines.get("TP304")), ([at + 1], [at + 2]))
 
     def test_the_shortest_marked_text_in_a_binary_is_found(self):
-        for code in (b"eval(", b"Function(", b"nc -e", b"mkfifo"):
+        for code in (b"eval(", b"Function(", b"nc -e", b"mkfifo", b"t.ly"):
             with self.subTest(code), tempfile.TemporaryDirectory() as d:
                 write(d, "x.dat", b"\0\1\2\3" * 500 + code + b"\0\1\2\3" * 500)
                 self.assertTrue({m["rule"] for m in scan(d).marks} - {"TP504"})

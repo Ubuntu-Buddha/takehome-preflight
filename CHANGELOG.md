@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format follows
 - `tests/test_spellings.py`: every way to start a file, crossed with every spelling around it. It found commands inside shell
   sums and arrays, quoted `NODE_OPTIONS`, and `NODE_OPTIONS` in a dev container, all missed before.
 - `NODE_OPTIONS` is listed unless every option in it is known to load nothing.
+- Commands inside a shell array or any form of `${name...}`, a command that `find -exec` hands to `npx` or npm, and settings given to
+  a dev container through `runArgs`. A dev container `PATH` of system folders is no longer listed, unless a mount or a build could
+  put the project there.
+- `$'...'` is read the way bash reads it and the way plain sh does. Quotes, brackets and broken arrays that shells read
+  differently are listed under "read this yourself".
 - A check behind the config readers: a setting named in the table that no reader understood is listed too. TOML and
   JSON are parsed; block, one-line, dotted and quoted forms are the same to it.
 - Every package address is listed, not the first of each host, and included requirements files are followed.
