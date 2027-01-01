@@ -38,6 +38,7 @@ WRAPS = {
     "ansi in a brace": "echo ${a#$'\\''}\n%s\n: '}'", "process in a default": "echo ${a:-<(%s)}",
     "case in an array": "y=(case x)\n%s\n'esac'\n)", "sudo find": "sudo find . -maxdepth 0 -exec %s \\;",
     "quote in ansi": "echo $'\\''\n%s\n: 'x'",
+    "translated": "bash -c 'eval $\"%s\"'", "ansi in double quotes": "bash -c \"eval $'%s'\"",
     "comment after": "%s # done", "line break": "true && \\\n %s", "cd dot": "cd . && %s", "find": "find . -maxdepth 0 -exec %s \\;",
 }
 LOADS = ["--require", "-r", "--import", "--loader", "--experimental-loader", "--experimental_loader"]

@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-from .view import UNREAD, items
+from .view import SLOW, UNREAD, items
 import takehome_preflight  # noqa: E402
 from takehome_preflight import cli, guard, scanner  # noqa: E402
 from takehome_preflight.scanner import redact  # noqa: E402
@@ -154,6 +154,14 @@ class Program(unittest.TestCase):
                     f.write("let a = 1;\n")
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(cli.main([root, "--no-color"]), code)
+
+
+class OpenIndexes(unittest.TestCase):
+    def test_many_open_indexes_take_linear_time(self):
+        """A long run of "a[" once took time with the square of its length, enough to use up the whole limit."""
+        start = time.time()
+        report({"package.json": '{"scripts": {"postinstall": "bash go.sh"}}', "go.sh": "x='%s'\n" % ("a[" * 40000)})
+        self.assertLess(time.time() - start, 3 * SLOW)
 
 
 if __name__ == "__main__":

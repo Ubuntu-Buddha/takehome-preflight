@@ -48,6 +48,9 @@ Secrets being sent out isn't looked for at all, not even in what runs by itself:
 - Every file listed as started was read by the reader of its language, or it is listed under "read this yourself". That a file was
   read doesn't mean that every way to start something in it was recognised: see the next lines.
 - Shell, JavaScript, TypeScript and Python are followed. A file in another language is listed, not followed.
+- Bash runs a command that stands in an array index (`a[$(x)]`) or in `PS4`. That is looked for in the script's own text. A value
+  that arrives from a file, the network or another program and is then used as a number isn't noticed, and neither is a `PS4` set
+  in a Dockerfile or a dev container's environment.
 - Which file a program reads by itself is known for some common tools (make, tox, webpack and the like), not for all.
 - Ways to start a program in code are a list of known functions. A library that starts one for the caller isn't seen.
 - `patch-package` and the like, which change installed packages, are named as programs. The patches aren't read.
