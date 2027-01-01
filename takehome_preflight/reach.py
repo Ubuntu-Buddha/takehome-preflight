@@ -17,6 +17,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from .limits import CHOICES, CODE_LINE, NESTING, over
 
 OPEN = "\x00"                       # a part of a word that is only known while the program runs
+UNKNOWN = "$UNKNOWN"                # how OPEN is written in text that is read again; quotes don't make it known
 VAR = re.compile("\x01([^\x01\x02]*)\x02")   # a variable, looked up when the word is used
 ROOT = "\x03"                       # the repo's own top folder
 BIN = "\x04"                        # before a folder that only bare names are looked up in; "?" is any folder
@@ -152,22 +153,29 @@ NEWLINE = re.compile("\n")
 BRACE_NAME = re.compile(r"[!#]?(?:\w+|[@*?$!#-])?(?:\[[^\[\]\n]*\])?")
 ANSI_QUOTE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.S)
 BRACKET = re.compile(r"[{}`\"]|\$\(")
-ANSI_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c(.)|(.))", re.S)
+ANSI_ESCAPE = re.compile(r"\\(?:x\{([0-9a-fA-F]+)\}?|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c(\\\\|.)|(.))", re.S)
 ANSI_LETTERS = {"n": "\n", "t": "\t", "r": "\r", "v": "\v", "f": "\f", "a": "?", "b": "?", "e": "?", "E": "?"}
 
 
 def ansi_text(text: str) -> str:
     """What bash makes of the inside of ``$'...'``. It ends at a zero character; other control characters become ?."""
     def one(m: "re.Match[str]") -> str:
-        code = m.group(1) or m.group(2) or m.group(3)
-        if code or m.group(4):
-            n = int(code, 16) if code else int(m.group(4), 8) & 255
+        if m.group(1):
+            n = int(m.group(1)[-2:], 16)        # bash keeps the last byte
+        elif m.group(2) or m.group(3) or m.group(4):
+            n = int(m.group(2) or m.group(3) or m.group(4), 16)
         elif m.group(5):
-            n = ord(m.group(5)) & 31
+            n = int(m.group(5), 8) & 255
+        elif m.group(6):
+            n = ord(m.group(6)[0]) & 31
         else:
-            return ANSI_LETTERS.get(m.group(6), m.group(6) if m.group(6) in "\\'\"?" else m.group())
+            return ANSI_LETTERS.get(m.group(7), m.group(7) if m.group(7) in "\\'\"?" else m.group())
         return "\0" if n == 0 else chr(n) if n in (9, 10, 11, 12, 13) or 32 <= n < 0x110000 else "?"
     return ANSI_ESCAPE.sub(one, text).partition("\0")[0]
+
+
+INDEX_COMMAND = re.compile(r"\w\[[^\]\n]*?(?:\$\(|`)")     # bash runs it when the text is used as a number or a name
+NUMBERS = {"let", "declare", "typeset", "local", "readonly", "export", "test", "[", "[[", "printf", "read", "unset"}
 ARRAY_ITEM = re.compile(r"\w+\[[@*0-9]+\]")
 REDIRECT = re.compile(r"<<<|<<-?|[<>]")
 SUBSTITUTION = re.compile(r"(?<!\\)(?:\$\(|`)")
@@ -325,6 +333,8 @@ class Shell:
             if j < 0:
                 return OPEN, len(t)
             body = t[i + 2:j]
+            if body.endswith("@P"):
+                self.out.gap(self.path, self.line(i), "it has ${...@P} here", "Bash runs the commands held in that value.")
             m = _NAME.match(body)
             if m and m.end() == len(body) or ARRAY_ITEM.fullmatch(body):
                 return "\x01%s\x02" % body.partition("[")[0], j + 1
@@ -334,7 +344,7 @@ class Shell:
                 return "\x01%s\x02" % body, j + 1
             return OPEN, j + 1
         if nxt == "'":
-            return "", i + 1          # $'...': the quote is read next
+            return "$" * quoted, i + 1      # $'...': the quote is read next; in double quotes the $ is a $
         m = _NAME.match(t, i + 1)
         return ("\x01%s\x02" % m.group(), m.end()) if m else ("$", i + 1)
 
@@ -450,6 +460,11 @@ class Shell:
             nonlocal word, begun, redirect
             if begun:
                 text = "".join(word)
+                m = _ASSIGN.match(text)
+                if m and m.group(1) == "PS4" and ("$(" in text or "`" in text):
+                    self.out.gap(self.path, cmd.line, "it puts a command in PS4", "Bash runs it before every command it traces.")
+                if (m or cmd.words and cmd.words[0] in NUMBERS) and INDEX_COMMAND.search(text):
+                    self.out.gap(self.path, cmd.line, "it has a command inside an array index", "Bash can run it when the text is used.")
                 if redirect == "<":
                     cmd.stdin = text
                 elif redirect == "<<<":
@@ -506,7 +521,7 @@ class Shell:
                     self.unclosed(i, "quote")
                     i += 1          # the rest is still read, as if the quote weren't there
                     continue
-                word.append(t[i + 1:j])
+                word.append(t[i + 1:j].replace(UNKNOWN, OPEN))
                 begun, quoted_word, i = True, True, j + 1
             elif c == '"':
                 value, i = self.quoted(i + 1, depth)
@@ -515,9 +530,15 @@ class Shell:
             elif t.startswith("$'", i) and self.ansi(i):
                 j = ANSI_QUOTE.match(t, i).end()
                 raw = t[i + 2:j - 1]        # bash decodes it, plain sh reads a $ and then the text as it stands
-                self.values["$'" + raw] = [ansi_text(raw), "$" + raw]
+                self.values["$'" + raw] = [ansi_text(raw).replace(UNKNOWN, OPEN), "$" + raw.replace(UNKNOWN, OPEN)]
                 word.append("\x01$'%s\x02" % raw)
                 begun, quoted_word, i = True, True, j
+            elif t.startswith('$"', i):     # bash reads the string, plain sh a $ and then the string
+                value, i = self.quoted(i + 2, depth)
+                key = '$"' + value.replace("\x01", ".").replace("\x02", ".")
+                self.values[key] = [value, "$" + value]
+                word.append("\x01%s\x02" % key)
+                begun = quoted_word = True
             elif c in "$`":
                 value, i = self.dollar(i, depth)
                 word.append(value)
@@ -1480,7 +1501,7 @@ class Reach:
                 out.gap(path, line, "it runs text that is put together while it runs",
                         "What that text says can't be known from the files.")
             if text.strip(OPEN + " "):
-                out.steps.append((text.replace(OPEN, "$UNKNOWN"), lang, path, line, out.at(bases), ""))
+                out.steps.append((text.replace(OPEN, UNKNOWN), lang, path, line, out.at(bases), ""))
 
     def command(self, words: List[str], cmd: Cmd, path: str, bases: List[str], out: Reading, lookup) -> None:
         line, args = cmd.line, words[1:]
@@ -1863,7 +1884,7 @@ class Reach:
                 cmd.words = line
                 self.commands([cmd], None, path, list(bases), out)
             else:
-                out.steps.append((first.replace(OPEN, "$UNKNOWN"), "sh", path, at, out.at(bases), ""))
+                out.steps.append((first.replace(OPEN, UNKNOWN), "sh", path, at, out.at(bases), ""))
 
     @staticmethod
     def takes_list(word: str) -> bool:

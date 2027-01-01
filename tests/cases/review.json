@@ -207,5 +207,21 @@
 {"name": "a quoted message", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"sh go.sh\", \"evil\": \"node x.js\"}}", "go.sh": ": \"${API_KEY:?'API_KEY is not set'}\"\necho 'ok'\n", "x.js": "1\n"}},
 {"name": "a quoted default", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"sh go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "echo \"${1:-'latest'}\"\necho 'ok'\n", "x.js": "1\n"}},
 {"name": "a check mark in numbers", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"sh go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "OK=$'\\u2713'\necho \"$OK\"\n", "x.js": "1\n"}},
-{"name": "a path in $'...'", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"sh go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "F=$'a b'\ncat \"$F\"\n", "x.js": "1\n"}}
+{"name": "a path in $'...'", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"sh go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "F=$'a b'\ncat \"$F\"\n", "x.js": "1\n"}},
+{"name": "a program in $\"...\"", "want": "x.js", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "$\"npm\" run evil\n", "x.js": "1\n"}},
+{"name": "a name in $\"...\"", "want": "x.js", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "N=npm\n$\"$N\" run evil\n", "x.js": "1\n"}},
+{"name": "$'...' in double quotes that a shell reads again", "want": "x.js", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "bash -c \"$'\\x6epm' run evil\"\n", "x.js": "1\n"}},
+{"name": "a value read as a prompt", "want": "unread", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "x='$(npm run evil)'\n: \"${x@P}\"\n", "x.js": "1\n"}},
+{"name": "a command in PS4", "want": "unread", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "PS4='$(npm run evil)'\nset -x\n:\n", "x.js": "1\n"}},
+{"name": "a command in an array index", "want": "unread", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "x='a[$(npm run evil)]'\n: $((x))\n", "x.js": "1\n"}},
+{"name": "a command in an index handed to declare", "want": "unread", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "declare 'a[$(npm run evil)]=1'\n", "x.js": "1\n"}},
+{"name": "a translated message", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "echo $\"Hello there\"\n", "x.js": "1\n"}},
+{"name": "an ordinary PS4", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "PS4='+ ${BASH_SOURCE}:${LINENO}: '\nset -x\n:\n", "x.js": "1\n"}},
+{"name": "a quoted value", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "x='a b'\n: \"${x@Q}\"\n", "x.js": "1\n"}},
+{"name": "an awk count", "want": "quiet", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "awk '{a[$(NF)]++}' data.txt\n", "x.js": "1\n"}},
+{"name": "a control backslash", "want": "x.js", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "bash -c $'\\c\\\\\\nnpm run evil'\n", "x.js": "1\n"}},
+{"name": "a letter as \\x{...}", "want": "x.js", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "bash -c $'\\x{6e}pm run evil'\n", "x.js": "1\n"}},
+{"name": "output inside $'...'", "want": "unread", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "bash -c \"$'`echo npm`' run evil\"\n", "x.js": "1\n"}},
+{"name": "a name inside $'...'", "want": "x.js", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "N=npm\nbash -c \"$'$N' run evil\"\n", "x.js": "1\n"}},
+{"name": "output inside '...'", "want": "unread", "files": {"package.json": "{\"scripts\": {\"postinstall\": \"bash go.sh\", \"evil\": \"node x.js\"}}", "go.sh": "bash -c \"'`echo npm`' run evil\"\n", "x.js": "1\n"}}
 ]
