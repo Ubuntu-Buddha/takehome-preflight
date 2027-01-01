@@ -174,8 +174,13 @@ def ansi_text(text: str) -> str:
     return ANSI_ESCAPE.sub(one, text).partition("\0")[0]
 
 
-INDEX_COMMAND = re.compile(r"\w\[[^\]\n]*?(?:\$\(|`)")     # bash runs it when the text is used as a number or a name
-NUMBERS = {"let", "declare", "typeset", "local", "readonly", "export", "test", "[", "[[", "printf", "read", "unset"}
+INDEX_PART = re.compile(r"(?<=\w)\[|[\[\]\"'\\`]|\$\(")
+# What these are given can end up in a sum, or is one.
+NUMBERS = {"let", "declare", "typeset", "local", "readonly", "export", "test", "[", "[[", "printf", "read", "unset", "set",
+           "for", "select", "echo", "mapfile", "readarray"}
+SETS_NAME = {"read", "printf", "for", "select", "getopts", "mapfile", "readarray"}
+SUM_NAME = re.compile(r"\$\{?([A-Za-z_]\w*|[0-9])\}?")
+SETS_PS4 = re.compile(r"PS4:?=")
 ARRAY_ITEM = re.compile(r"\w+\[[@*0-9]+\]")
 REDIRECT = re.compile(r"<<<|<<-?|[<>]")
 SUBSTITUTION = re.compile(r"(?<!\\)(?:\$\(|`)")
@@ -250,6 +255,29 @@ _ASSIGN = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
 _DQ_PLAIN = re.compile(r"[^\\\"`$]+")
 
 
+def index_command(text: str) -> bool:
+    """Whether a command stands inside an array index, as in ``a[$(x)]``: bash runs it when the text is used as a
+    number or a name. A ] that quotes or a backslash may hide isn't taken for the end of the index."""
+    depth, kind, odd, mixed, hides = 0, "", False, False, False
+    for m in INDEX_PART.finditer(text):
+        c = m.group()
+        if c == "[":
+            depth += depth > 0 or text[m.start() - 1:m.start()].isidentifier() or text[m.start() - 1:m.start()].isdigit()
+        elif not depth:
+            continue
+        elif c == "]":
+            depth -= not hides
+            kind = kind if depth else ""
+        elif c in "\"'\\":
+            # One kind of quote, closed again, hides nothing. Two kinds or a backslash: no telling.
+            mixed = mixed or c == "\\" or c != (kind or c)
+            kind, odd = c, not odd
+            hides = odd or mixed
+        else:
+            return True
+    return False
+
+
 def option_words(value: str, program: str = "node") -> List[str]:
     """NODE_OPTIONS split as Node does: double quotes hold spaces, and a backslash works inside them.
     Ruby and Perl split at every space, and a quote is an ordinary character."""
@@ -269,6 +297,7 @@ class Shell:
         self.cmds: List[Cmd] = []
         self.values: Dict[str, List[str]] = {}
         self.functions = set()
+        self.sums: List[Tuple[int, str]] = []
         self.missing = set()
         self.heredocs: List[tuple] = []
         self.starts = [0] + [m.end() for m in NEWLINE.finditer(text)]
@@ -299,6 +328,7 @@ class Shell:
             sub = Shell(text, self.out, self.path, self.line(i), depth + 1)
             self.cmds.extend(sub.cmds)
             self.functions |= sub.functions
+            self.sums.extend(sub.sums)
             for name, values in sub.values.items():
                 self.values.setdefault(name, []).extend(values)
 
@@ -332,10 +362,15 @@ class Shell:
             j = self.brace(i, depth, quoted)
             if j < 0:
                 return OPEN, len(t)
-            body = t[i + 2:j]
+            body = t[i + 2:j].replace("\\\n", "")
             if body.endswith("@P"):
                 self.out.gap(self.path, self.line(i), "it has ${...@P} here", "Bash runs the commands held in that value.")
+            if SETS_PS4.match(body):
+                self.out.gap(self.path, self.line(i), "it sets PS4 here", "Bash runs the commands in it before every command it traces.")
             m = _NAME.match(body)
+            if m and "[" in body and body[m.end():m.end() + 1] in (":", "=", "-", "+"):
+                held = SUM_NAME.sub("\\1", body)      # a real $(...) in it is read where it stands
+                self.sums.append((self.line(i), held if "'" in body else held.replace("$(", "").replace("`", "")))
             if m and m.end() == len(body) or ARRAY_ITEM.fullmatch(body):
                 return "\x01%s\x02" % body.partition("[")[0], j + 1
             name, dash, default = body.partition(":-" if ":-" in body else "-")
@@ -399,21 +434,25 @@ class Shell:
         """Where the ``$((`` at ``i`` ends. Commands inside it run, so they are read too."""
         if over(self.out, NESTING, depth, self.path, self.line(i)):
             return i + 3
-        t, j, open_ = self.t, i + 3, 0
+        t, j, open_, parts = self.t, i + 3, 0, []
         while j < len(t):
             c = t[j]
             if c == "\\":
+                parts.append(t[j:j + 2])
                 j += 2
             elif c == "`" or c == "$":
-                j = self.dollar(j, depth + 1)[1]
+                value, j = self.dollar(j, depth + 1)
+                parts.append(value)
             elif c == ")" and not open_:
                 if t[j + 1:j + 2] == ")":
+                    self.sums.append((self.line(i), "".join(parts)))
                     return j + 2
                 self.out.gap(self.path, self.line(i), "it has brackets here that this tool can't tell apart",
                              "They can hold a sum or a command.")
                 return j + 1
             else:
                 open_ += (c == "(") - (c == ")")
+                parts.append(c)
                 j += 1
         return self.unclosed(i, "bracket")
 
@@ -460,11 +499,6 @@ class Shell:
             nonlocal word, begun, redirect
             if begun:
                 text = "".join(word)
-                m = _ASSIGN.match(text)
-                if m and m.group(1) == "PS4" and ("$(" in text or "`" in text):
-                    self.out.gap(self.path, cmd.line, "it puts a command in PS4", "Bash runs it before every command it traces.")
-                if (m or cmd.words and cmd.words[0] in NUMBERS) and INDEX_COMMAND.search(text):
-                    self.out.gap(self.path, cmd.line, "it has a command inside an array index", "Bash can run it when the text is used.")
                 if redirect == "<":
                     cmd.stdin = text
                 elif redirect == "<<<":
@@ -536,7 +570,7 @@ class Shell:
             elif t.startswith('$"', i):     # bash reads the string, plain sh a $ and then the string
                 value, i = self.quoted(i + 2, depth)
                 key = '$"' + value.replace("\x01", ".").replace("\x02", ".")
-                self.values[key] = [value, "$" + value]
+                self.values.setdefault(key, []).extend([value, "$" + value])     # "$x" and ".x." share a key
                 word.append("\x01%s\x02" % key)
                 begun = quoted_word = True
             elif c in "$`":
@@ -589,7 +623,10 @@ class Shell:
                     word.append(" ".join(w for x in listed for w in x.words))
                 else:
                     end_cmd()
+                    double, known = t.startswith("((", i), len(self.cmds)
                     i = self.parse(i + 1, ")", depth + 1)
+                    for c in self.cmds[known:] if double else ():     # (( ... )): it can be a sum
+                        self.sums.append((c.line, " ".join([*c.words, c.stdin or "", *c.writes])))
             else:                                           # ")"
                 i += 1
                 if "".join(word) == "esac" or cmd.words[:1] == ["esac"]:
@@ -1353,8 +1390,26 @@ class Reach:
                  "BASH_SOURCE": [ROOT + path], "HOME": ["~"], **{v: [ROOT] for v in PROJECT_VARS}}
         for k, v in names.items():
             sh.values.setdefault(k, []).extend(v)
-        self.commands(sh.cmds, self.values(lambda n: sh.values.get(n, [OPEN]), out, path, line), path, bases, out,
-                      sh.functions)
+        lookup = self.values(lambda n: sh.values.get(n, [OPEN]), out, path, line)
+        for at, total in sh.sums:
+            self.held([total], lookup, path, at, out)
+        self.commands(sh.cmds, lookup, path, bases, out, sh.functions)
+
+    def held(self, texts: List[str], lookup, path: str, line: int, out: Reading) -> None:
+        """Commands that stand in text, where bash runs them once the text is used as a number or a name."""
+        if any(index_command(v) for t in texts for v in (self.expand(t, lookup, out, path, line) if lookup else [t])):
+            out.gap(path, line, "it has a command inside an array index", "Bash can run it when the text is used.")
+
+    def traced(self, cmd: Cmd, words: List[str], lookup, path: str, out: Reading) -> None:
+        """PS4: bash runs the commands in it before every command it traces."""
+        if words[:1] and words[0] in SETS_NAME and any(w in ("PS4", "-vPS4") for w in words[1:]):
+            out.gap(path, cmd.line, "it sets PS4 here", "Bash runs the commands in it before every command it traces.")
+        for w in cmd.words:
+            m = _ASSIGN.match(w)
+            if m and m.group(1) == "PS4" and any("$(" in v or "`" in v or OPEN in v for v in (
+                    self.expand(w[m.end():], lookup, out, path, cmd.line) if lookup else [w[m.end():]])):
+                out.gap(path, cmd.line, "it puts a command in PS4, or text this tool can't tell",
+                        "Bash runs the commands in it before every command it traces.")
 
     def values(self, get, out: Reading, path: str, line: int):
         """A function for every text a variable can stand for, however many steps away it is set."""
@@ -1411,6 +1466,13 @@ class Reach:
             if words and words[0] in EXPORTS:
                 for w in words[1:]:
                     self.environment(w, lookup, cmd, path, bases, out)
+            self.traced(cmd, words, lookup, path, out)
+            number = [w for w in words[:2] if w not in ("builtin", "command")][:1]
+            given = bool(number) and (number[0] in NUMBERS or number[0] in functions)
+            # Elsewhere only an index that a variable fills in: '{a[$(NF)]++}' is an awk program.
+            self.held([w[m.end():] if m and not given else w for w in cmd.words for m in [_ASSIGN.match(w)]
+                       if m or given or "$[" in w or "[" in w and VAR.search(w)]
+                      + [cmd.text or ""] * given, lookup, path, cmd.line, out)
             if words and words[0] not in ("for", "case", "select"):
                 todo += [(cmd, w) for w in self.lines(words, lookup, out, path, cmd.line) if w]
             for w in cmd.writes:

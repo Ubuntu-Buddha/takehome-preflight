@@ -33,7 +33,8 @@ All notable changes to this project are documented here. The format follows
   differently are listed under "read this yourself".
 - `$"..."`, `\x{..}` and `\c\\` in `$'...'`, and `$'...'` in text that a shell reads again. `${name@P}`, a command in `PS4` and a
   command in an array index are listed under "read this yourself", and so is a program name that is another command's output
-  in quotes.
+  in quotes. The last two are also found when the command is encoded, held in a variable, or reaches a sum through a loop, a
+  function's arguments or `read`. Thousands of open brackets no longer slow the check down.
 - A check behind the config readers: a setting named in the table that no reader understood is listed too. TOML and
   JSON are parsed; block, one-line, dotted and quoted forms are the same to it.
 - Every package address is listed, not the first of each host, and included requirements files are followed.
