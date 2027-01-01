@@ -12,7 +12,7 @@ documentation describes it: the tests use made-up config files, not the real too
 | An editor extension starts that tool, often as soon as the folder opens | `.vscode/settings.json`, `.cursor/settings.json`, `.windsurf/settings.json`, `*.code-workspace` | a setting that names a program inside the repo | TP105 |
 | You open the project in a JetBrains IDE | `.idea/**/*.xml`, `.run/**/*.xml` | a startup task | TP106 |
 | You open the dev container (this one runs on your own machine) | `.devcontainer.json`, `devcontainer.json` | initializeCommand | TP107 |
-| You open the dev container (these run inside it) | `.devcontainer.json`, `devcontainer.json` | onCreate, updateContent, postCreate, postStart and postAttach commands | TP107 |
+| You open the dev container (these run inside it) | `.devcontainer.json`, `devcontainer.json` | onCreate, updateContent, postCreate, postStart and postAttach commands, and containerEnv, remoteEnv and runArgs settings that load code | TP107 |
 | The dev container is built | `.devcontainer.json`, `devcontainer.json` | a Dockerfile, a Compose file or features | TP107 |
 | You run ordinary git commands, even git status | `.git/config`, `.git/config.worktree` | core.fsmonitor, core.hooksPath, pagers, filters, helpers, aliases and other commands | TP108 |
 | You run ordinary git commands | `.git/config` | include.path, includeIf | TP108 |

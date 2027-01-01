@@ -53,8 +53,9 @@ TABLE: Tuple[Row, ...] = (
     Row("jetbrains", "TP106", (".idea/**/*.xml", ".run/**/*.xml"), "a startup task", "you open the project in a JetBrains IDE", "idea"),
     Row("dev-host", "TP107", _DEV, "initializeCommand", "you open the dev container (this one runs on your own machine)",
         "devcontainer", True, "initializeCommand"),
-    Row("dev-command", "TP107", _DEV, "onCreate, updateContent, postCreate, postStart and postAttach commands",
-        "you open the dev container (these run inside it)", "devcontainer", False, r"(?:on|update|post)\w+Command"),
+    Row("dev-command", "TP107", _DEV, "onCreate, updateContent, postCreate, postStart and "
+        "postAttach commands, and containerEnv, remoteEnv and runArgs settings that load code",
+        "you open the dev container (these run inside it)", "devcontainer", False, r"(?:on|update|post)\w+Command|containerEnv|remoteEnv|runArgs"),
     Row("dev-build", "TP107", _DEV, "a Dockerfile, a Compose file or features", "the dev container is built",
         "devcontainer", False, "dockerFile|dockerfile|dockerComposeFile|features"),
     Row("git-config", "TP108", (".git/config", ".git/config.worktree"), "core.fsmonitor, core.hooksPath, pagers, filters, "

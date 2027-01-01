@@ -78,6 +78,7 @@ LOAD_FLAGS = {"-r", "--require", "--import", "--loader", "--experimental-loader"
               "-file", "-f", "--config", "--rcfile", "--init-file"}
 CODE_FLAGS = {"-e", "-p", "-pe", "-ne", "-le", "-lne", "--eval", "--print", "-c", "-Command", "-command", "-EncodedCommand",
               "-enc", "-ec", "-E"}
+FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
 RUNS_FOLDER = {"run-parts", "bats"}    # programs that start what is in a folder
 SCRIPTED = {"awk", "gawk", "mawk", "nawk", "sed", "gsed"}
 FROM_FILE = SCRIPTED | {"make", "gmake", "just", "rake", "ninja", "ant"}     # they run the file after -f, whatever its name
@@ -131,9 +132,9 @@ _PY_TRY = (".py", "/__init__.py", "/__main__.py", ".pyw", ".so", ".pyd")
 
 _PATHLIKE = re.compile(r"[\w@.+~/\\-]+")
 _QUOTED = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'")
-_OPTION_WORD = re.compile(r"(?:[^\s\"]|\"(?:[^\\\"]|\\.)*(?:\"|\Z))+", re.S)
+_OPTION_WORD = re.compile(r"(?:[^\s\"]|\"(?:[^\\\"]|\\.|\\\Z)*(?:\"|\Z))+", re.S)
 _OPTION_SLASH = re.compile(r"\\(.)", re.S)
-_OPTION_QUOTE = re.compile(r"\"((?:[^\\\"]|\\.)*)(?:\"|\Z)", re.S)
+_OPTION_QUOTE = re.compile(r"\"((?:[^\\\"]|\\.|\\\Z)*)(?:\"|\Z)", re.S)
 _SHEBANG = re.compile(r"\ufeff?#![^\n]*")
 _SELF = r"[\"']?(?:\$0|\$\{?BASH_SOURCE(?:\[0\])?\}?|\$\{0\}|\$\{\(%\):-%[xN]\})[\"']?"
 _HERE = re.compile(r"\s*(?:(?:CDPATH=\s+)?(?:cd|realpath|readlink\s+-f)\s+(?:-P\s+)?(?:--\s+)?)?[\"']?(?:\$\(\s*|`)?dirname\s+"
@@ -148,6 +149,25 @@ PROJECT_VARS = {"CLAUDE_PROJECT_DIR", "GEMINI_PROJECT_DIR", "CURSOR_PROJECT_DIR"
 
 
 NEWLINE = re.compile("\n")
+BRACE_NAME = re.compile(r"[!#]?(?:\w+|[@*?$!#-])?(?:\[[^\[\]\n]*\])?")
+ANSI_QUOTE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.S)
+BRACKET = re.compile(r"[{}`\"]|\$\(")
+ANSI_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c(.)|(.))", re.S)
+ANSI_LETTERS = {"n": "\n", "t": "\t", "r": "\r", "v": "\v", "f": "\f", "a": "?", "b": "?", "e": "?", "E": "?"}
+
+
+def ansi_text(text: str) -> str:
+    """What bash makes of the inside of ``$'...'``. It ends at a zero character; other control characters become ?."""
+    def one(m: "re.Match[str]") -> str:
+        code = m.group(1) or m.group(2) or m.group(3)
+        if code or m.group(4):
+            n = int(code, 16) if code else int(m.group(4), 8) & 255
+        elif m.group(5):
+            n = ord(m.group(5)) & 31
+        else:
+            return ANSI_LETTERS.get(m.group(6), m.group(6) if m.group(6) in "\\'\"?" else m.group())
+        return "\0" if n == 0 else chr(n) if n in (9, 10, 11, 12, 13) or 32 <= n < 0x110000 else "?"
+    return ANSI_ESCAPE.sub(one, text).partition("\0")[0]
 ARRAY_ITEM = re.compile(r"\w+\[[@*0-9]+\]")
 REDIRECT = re.compile(r"<<<|<<-?|[<>]")
 SUBSTITUTION = re.compile(r"(?<!\\)(?:\$\(|`)")
@@ -222,8 +242,11 @@ _ASSIGN = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
 _DQ_PLAIN = re.compile(r"[^\\\"`$]+")
 
 
-def option_words(value: str) -> List[str]:
-    """NODE_OPTIONS and its like, split as Node does: double quotes hold spaces, and a backslash works inside them."""
+def option_words(value: str, program: str = "node") -> List[str]:
+    """NODE_OPTIONS split as Node does: double quotes hold spaces, and a backslash works inside them.
+    Ruby and Perl split at every space, and a quote is an ordinary character."""
+    if program in ("ruby", "perl"):
+        return value.split()
     words = [_OPTION_QUOTE.sub(lambda m: _OPTION_SLASH.sub(r"\1", m.group(1)), w) for w in _OPTION_WORD.findall(value)]
     # Node takes --a_b for --a-b.
     return [w.partition("=")[0].replace("_", "-") + w[len(w.partition("=")[0]):] if w[:2] == "--" else w for w in words]
@@ -271,7 +294,7 @@ class Shell:
             for name, values in sub.values.items():
                 self.values.setdefault(name, []).extend(values)
 
-    def dollar(self, i: int, depth: int) -> Tuple[str, int]:
+    def dollar(self, i: int, depth: int, quoted: bool = False) -> Tuple[str, int]:
         """The value of what starts with ``$`` or a backtick at ``i``, and where it ends."""
         t = self.t
         if t[i] == "`":
@@ -286,6 +309,8 @@ class Shell:
             self.inner(t[i + 1:j].replace("\\`", "`"), i, depth)
             return self.known(t[i + 1:j]), j + 1
         nxt = t[i + 1:i + 2]
+        if t.startswith("\\\n", i + 1):
+            self.out.gap(self.path, self.line(i), "it has a $ at the end of a continued line", "The shell joins it to the next line.")
         if t.startswith("$((", i):
             return OPEN, self.arithmetic(i, depth)
         if nxt == "(":
@@ -294,9 +319,11 @@ class Shell:
             j = self.parse(i + 2, ")", depth + 1)
             return self.known(t[i + 2:j - 1]), j
         if nxt == "{":
-            j = self.find("}", i)
+            if over(self.out, NESTING, depth, self.path, self.line(i)):
+                return OPEN, i + 2
+            j = self.brace(i, depth, quoted)
             if j < 0:
-                return OPEN, self.unclosed(i, "brace")
+                return OPEN, len(t)
             body = t[i + 2:j]
             m = _NAME.match(body)
             if m and m.end() == len(body) or ARRAY_ITEM.fullmatch(body):
@@ -305,13 +332,58 @@ class Shell:
             if dash and "$" not in default and "`" not in default:
                 self.values.setdefault(body, []).extend(["\x01%s\x02" % name, default.strip("\"'")])
                 return "\x01%s\x02" % body, j + 1
-            if "$(" in body or "`" in body:
-                self.inner(body.partition("-")[2] or body, i, depth)
             return OPEN, j + 1
         if nxt == "'":
             return "", i + 1          # $'...': the quote is read next
         m = _NAME.match(t, i + 1)
         return ("\x01%s\x02" % m.group(), m.end()) if m else ("$", i + 1)
+
+    def ansi(self, i: int) -> int:
+        """Where the ``$'...'`` at ``i`` ends, or 0. Bash lets it hold an escaped quote; plain sh ends it there."""
+        m = ANSI_QUOTE.match(self.t, i)
+        if m and self.t.find("'", i + 2) != m.end() - 1:
+            self.out.gap(self.path, self.line(i), "it has a quote inside $'...' here", "Shells differ in what they make of that.")
+        return m.end() if m else 0
+
+    def brace(self, i: int, depth: int, quoted: bool) -> int:
+        """Where the ``${`` at ``i`` ends, or -1. A command can stand anywhere in it, whatever the operator is.
+        ``quoted``: it stands in double quotes, where ' is an ordinary character unless a pattern follows the name."""
+        t, j = self.t, i + 2
+        m = BRACE_NAME.match(t, j)
+        plain = quoted and t[m.end():m.end() + 1] not in ("#", "%", "/", "^", ",", "@")
+        pair = -1
+        while j < len(t):
+            c, two = t[j], t[j:j + 2]
+            if c == "}":
+                return j
+            if c == "\\" or two == "$$":
+                j += 2
+            elif c == '"':
+                j = self.quoted(j + 1, depth + 1)[1]
+            elif two == "$'" and not plain:
+                j = self.ansi(j) or self.unclosed(j, "quote")
+            elif two == "$'":       # in double quotes: bash decodes it and then reads the result again
+                m = ANSI_QUOTE.match(t, j)
+                if m and "\\" in m.group():
+                    self.out.gap(self.path, self.line(j), "it has $'...' inside double quotes here", "Shells differ in what they make of that.")
+                j += 1
+            elif j == pair:
+                j += 1
+            elif c == "'":
+                k = self.find("'", j + 1)
+                if k >= 0 and quoted and BRACKET.search(t, j, k):       # bash pairs these, plain sh doesn't always
+                    self.out.gap(self.path, self.line(j), "it has quotes and brackets here that this tool can't tell apart",
+                                 "Shells differ in what they make of that.")
+                pair = k
+                j = j + 1 if plain else k + 1 if k >= 0 else self.unclosed(j, "quote")
+            elif c == "`" or two in ("$(", "${"):
+                j = self.dollar(j, depth + 1, quoted)[1]
+            elif two in ("<(", ">(") and not quoted and not over(self.out, NESTING, depth, self.path, self.line(j)):
+                j = self.parse(j + 2, ")", depth + 1)
+            else:
+                j += 1
+        self.unclosed(i, "brace")
+        return -1
 
     def arithmetic(self, i: int, depth: int) -> int:
         """Where the ``$((`` at ``i`` ends. Commands inside it run, so they are read too."""
@@ -362,12 +434,13 @@ class Shell:
                     parts.append(t[i + 1:i + 2] if t[i + 1:i + 2] in "\\\"`$" else t[i:i + 2])
                 i += 2
             else:
-                value, i = self.dollar(i, depth)
+                value, i = self.dollar(i, depth, True)
                 parts.append(value)
         return "".join(parts), self.unclosed(start - 1, "quote")
 
-    def parse(self, i: int, close: str, depth: int) -> int:
-        """Read commands from ``i`` to the ``close`` bracket; return where it ends."""
+    def parse(self, i: int, close: str, depth: int, items: Optional[List[Cmd]] = None) -> int:
+        """Read commands from ``i`` to the ``close`` bracket; return where it ends. In an array the words are
+        ``items`` and start nothing, but a ``$(...)`` among them is still a command."""
         t, n = self.t, len(self.t)
         cmd, word, begun = Cmd(self.line(i)), [], False
         cases = 0
@@ -396,7 +469,7 @@ class Shell:
             if cmd.words or cmd.stdin or cmd.writes or cmd.text is not None:
                 first = cmd.words[0] if cmd.words else ""
                 cases += (first == "case") - (first == "esac")
-                self.cmds.append(cmd)
+                (self.cmds if items is None else items).append(cmd)
             cmd = Cmd(self.line(min(i, n)), fed)
 
         quoted_word = False
@@ -421,6 +494,8 @@ class Shell:
                 if t[i + 1:i + 2] == "\n":
                     i += 2
                 elif t.startswith("\\\r\n", i):
+                    self.out.gap(self.path, self.line(i), "it has a line ending in \\ with Windows line endings",
+                                 "The next line can be part of this one, or a command of its own.")
                     i += 3
                 else:
                     word.append(t[i + 1:i + 2])
@@ -437,6 +512,12 @@ class Shell:
                 value, i = self.quoted(i + 1, depth)
                 word.append(value)
                 begun = quoted_word = True
+            elif t.startswith("$'", i) and self.ansi(i):
+                j = ANSI_QUOTE.match(t, i).end()
+                raw = t[i + 2:j - 1]        # bash decodes it, plain sh reads a $ and then the text as it stands
+                self.values["$'" + raw] = [ansi_text(raw), "$" + raw]
+                word.append("\x01$'%s\x02" % raw)
+                begun, quoted_word, i = True, True, j
             elif c in "$`":
                 value, i = self.dollar(i, depth)
                 word.append(value)
@@ -448,6 +529,11 @@ class Shell:
                 else:
                     j = self.find("\n", i)
                     i = n if j < 0 else j
+            elif items is not None and (c in "|&;(" or c in "<>" and t[i + 1:i + 2] != "("):
+                self.out.gap(self.path, self.line(i), "it has a list this tool can't read",
+                             "Shells skip a list with a mistake in it, and go on after it.")
+                end_cmd()
+                i += 1
             elif c in "|&;":
                 if c == "&" and (t.startswith("&>", i) or redirect.endswith(("<", ">"))):
                     i += 1
@@ -477,10 +563,9 @@ class Shell:
                 elif over(self.out, NESTING, depth, self.path, self.line(i)):
                     i += 1
                 elif begun and word[-1].endswith("="):      # an array
-                    before, self.cmds = self.cmds, []
-                    i = self.parse(i + 1, ")", depth + 1)
-                    word.append(" ".join(w for x in self.cmds for w in x.words))
-                    self.cmds = before
+                    listed: List[Cmd] = []
+                    i = self.parse(i + 1, ")", depth + 1, listed)
+                    word.append(" ".join(w for x in listed for w in x.words))
                 else:
                     end_cmd()
                     i = self.parse(i + 1, ")", depth + 1)
@@ -488,7 +573,7 @@ class Shell:
                 i += 1
                 if "".join(word) == "esac" or cmd.words[:1] == ["esac"]:
                     end_cmd()
-                if cases + (cmd.words[:1] == ["case"]) > 0:       # "pattern)" in a case
+                if items is None and cases + (cmd.words[:1] == ["case"]) > 0:       # "pattern)" in a case
                     cases += cmd.words[:1] == ["case"]
                     cmd.words, word, begun = [], [], False
                     continue
@@ -1378,7 +1463,7 @@ class Reach:
             elif name in COMMAND_ENV:
                 self.handed([value], "sh", path, cmd.line, bases, out)
             elif name in OPTION_ENV:
-                self.interpreter(OPTION_ENV[name], option_words(value), Cmd(cmd.line), path, bases, out, lookup)
+                self.interpreter(OPTION_ENV[name], option_words(value, OPTION_ENV[name]), Cmd(cmd.line), path, bases, out, lookup)
             else:
                 self.started(value, path, cmd.line, bases, out, "auto", loads=True)
 
@@ -1428,6 +1513,8 @@ class Reach:
             elif bare in NPM and bare != name:
                 npm_args = npm_args if chain else args[n + 1:]
                 chain.append(bare)
+            if n and args[n - 1] in FIND_RUNS:
+                known = True
             if skip:
                 skip = False
             elif known and word.startswith("-"):
